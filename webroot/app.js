@@ -144,7 +144,7 @@
     if (!persist) return;
     exec(CTL + ' set-mode ' + mode).then(function (r) {
       var j = parseJson(r.out);
-      if (j && j.ok) toast('已切换到' + modeLabel(mode) + '，点启动生效');
+      if (j && j.ok) toast('已切换到' + modeLabel(mode) + '，需重启生效');
       else toast('切换失败', true);
     });
   }
@@ -164,9 +164,19 @@
     else toast((j && j.msg) || r.err || (label + '失败'), true);
     await refreshAll();
   }
+  // 统一重启逻辑：所有需要重启才生效的操作都走这里，保证和「重启」按钮行为一致
+  async function restartAll() {
+    toast('重启中…');
+    var r = await exec(CTL + ' restart', 30000);
+    var j = parseJson(r.out);
+    if (j && j.ok) cooldownToast(4);
+    else toast((j && j.msg) || r.err || '重启失败', true);
+    await refreshAll();
+  }
+
   $('#btnStart').addEventListener('click', function () { doAction('start', '启动'); });
   $('#btnStop').addEventListener('click', function () { doAction('stop', '停止'); });
-  $('#btnRestart').addEventListener('click', function () { doAction('restart', '重启'); });
+  $('#btnRestart').addEventListener('click', function () { restartAll(); });
 
   /* ---------- 隧道列表 ---------- */
   var tunnelsBusy = false;
@@ -311,7 +321,7 @@
     toast((t.running ? '停止 ' : '启动 ') + t.name + '…');
     var r = await exec(CTL + ' ' + act + ' ' + t.name, 30000);
     var j = parseJson(r.out);
-    if (j && j.ok) toast((t.running ? '已停止 ' : '已启动 ') + t.name);
+    if (j && j.ok) { if (t.running) toast('已停止 ' + t.name); else cooldownToast(3); }
     else toast((j && j.msg) || '操作失败', true);
     lastTunnelSig = '';
     await refreshAll();
@@ -330,10 +340,11 @@
   async function addHost(name, host) {
     if (!host) return toast('域名不能为空', true);
     if (!/^[A-Za-z0-9.-]{1,128}$/.test(host)) return toast('域名不合法', true);
+    if (host.indexOf('.') === -1) return toast('请填完整域名，如 ' + host + '.example.com', true);
     toast('添加 ' + host + '…');
     var r = await exec(CTL + ' route-add ' + name + ' ' + host, 40000);
     var j = parseJson(r.out);
-    if (j && j.ok) toast('已添加 ' + host);
+    if (j && j.ok) { toast('已添加 ' + host + (j.restarted ? '，隧道已重启' : '，需启动生效')); if (j.restarted) cooldownToast(3); }
     else toast((j && j.msg) || '添加失败', true);
     lastTunnelSig = '';
     await refreshAll();
@@ -345,8 +356,10 @@
     var r = await exec(CTL + ' route-del ' + name + ' ' + host, 40000);
     var j = parseJson(r.out);
     if (j && j.ok) {
-      if (j.dnsDeleted) toast('已删除本地配置和 CF 记录');
-      else { toast('本地已删，云端 DNS 删除失败'); if (j.note) setTimeout(function () { toast(j.note); }, 2600); }
+      var extra = j.restarted ? '，隧道已重启' : '';
+      if (j.dnsDeleted) toast('已删除本地配置和 CF 记录' + extra);
+      else { toast('本地已删，云端 DNS 删除失败' + extra); if (j.note) setTimeout(function () { toast(j.note); }, 2600); }
+      if (j.restarted) cooldownToast(3);
     } else {
       toast((j && j.msg) || '移除失败', true);
     }
@@ -367,6 +380,7 @@
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) return toast('隧道名只能包含字母、数字、-、_', true);
     if (!/^[0-9]{1,5}$/.test(port)) return toast('端口不合法', true);
     if (host && !/^[A-Za-z0-9.-]{1,128}$/.test(host)) return toast('域名不合法', true);
+    if (host && host.indexOf('.') === -1) return toast('请填完整域名，如 ' + host + '.example.com', true);
     toast('创建中，请稍候…');
     var cmd = CTL + ' tunnel-create ' + name + ' ' + port + (host ? ' ' + host : '');
     var r = await exec(cmd, 60000);
@@ -420,7 +434,7 @@
     if (!v) return toast('token 为空', true);
     var r = await pipe(CTL + ' set-token', v);
     var j = parseJson(r.out);
-    if (j && j.ok) { toast('Token 已保存'); refreshStatus(); }
+    if (j && j.ok) { toast('Token 已保存，需重启生效'); refreshStatus(); }
     else toast('保存失败', true);
   });
   $('#btnShowToken').addEventListener('click', async function () {
@@ -434,7 +448,7 @@
     if (!v.trim()) return toast('config.yml 为空', true);
     var r = await pipe(CTL + ' set-config', v);
     var j = parseJson(r.out);
-    if (j && j.ok) { toast('config.yml 已保存'); refreshStatus(); }
+    if (j && j.ok) { toast('config.yml 已保存，需重启生效'); refreshStatus(); }
     else toast('保存失败', true);
   });
   $('#btnShowConfig').addEventListener('click', async function () {
@@ -450,7 +464,7 @@
     if (!v) return toast('内容为空', true);
     var r = await pipe(CTL + ' set-credentials ' + name, v);
     var j = parseJson(r.out);
-    if (j && j.ok) toast('已保存 ' + name);
+    if (j && j.ok) toast('已保存 ' + name + '，需重启生效');
     else toast('保存失败', true);
   });
 
@@ -512,7 +526,7 @@
 
   /* ---------- 协议 / DNS ---------- */
   async function refreshDns() {
-    var r = await exec('cat ' + DATA_DIR + '/etc/resolv.conf');
+    var r = await exec('cat ' + DATA_DIR + '/resolv.conf');
     $('#dnsPreview').textContent = r.out || '（空）';
     $('#infoModDir').textContent = MOD_DIR;
   }
@@ -561,10 +575,8 @@
     var j = parseJson(r.out);
     if (j && j.ok) {
       pendingDns = null;
-      cooldownToast(4);
       await refreshDns();
-      await exec(CTL + ' restart', 30000);
-      await refreshAll();
+      await restartAll();
     } else toast((j && j.msg) || '应用失败', true);
   });
 

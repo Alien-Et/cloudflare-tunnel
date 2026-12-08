@@ -53,13 +53,14 @@
         <button class="seg" data-mode="cert">账号证书</button>
         <button class="seg" data-mode="config">本地配置</button>
       </div>
+      <p class="hint">切换模式后需点「重启」生效。</p>
 
       <!-- token -->
       <div class="mode-pane" data-mode-pane="token">
         <p class="hint">Zero Trust → Networks → Tunnels → 创建隧道，复制安装命令里的 token。Token 模式由 Cloudflare 后台管理域名。</p>
         <textarea id="tokenInput" rows="4" placeholder="eyJhIjoi..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
         <div class="btn-row">
-          <button id="btnSaveToken" class="primary">保存 Token</button>
+          <button id="btnSaveToken" class="primary">保存 Token<span class="nr">需重启</span></button>
           <button id="btnShowToken" class="ghost">显示已保存</button>
         </div>
       </div>
@@ -87,14 +88,14 @@
         <h3>config.yml</h3>
         <textarea id="configInput" rows="9" placeholder="tunnel: xxx&#10;credentials-file: /data/adb/cloudflared/xxx.json&#10;ingress:&#10;  - service: http://127.0.0.1:5244" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
         <div class="btn-row">
-          <button id="btnSaveConfig" class="primary">保存 config.yml</button>
+          <button id="btnSaveConfig" class="primary">保存 config.yml<span class="nr">需重启</span></button>
           <button id="btnShowConfig" class="ghost">显示已保存</button>
         </div>
         <h3>credentials json</h3>
         <textarea id="credInput" rows="4" placeholder='{"AccountTag":"...","TunnelID":"...","TunnelSecret":"..."}' autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
         <div class="field-grid">
           <input id="credName" placeholder="文件名" value="credentials.json" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="cf-cred-name">
-          <button id="btnSaveCred" class="primary">保存</button>
+          <button id="btnSaveCred" class="primary">保存<span class="nr">需重启</span></button>
         </div>
       </div>
     </div>
@@ -151,6 +152,7 @@
         <button id="btnCreateTunnel" class="primary">创建隧道</button>
       </div>
       <p class="hint">创建后自动生成 <code>tunnels/&lt;名字&gt;.yml</code> 和凭据，域名会自动建 CNAME。多隧道可同时运行。</p>
+      <p class="hint">域名必须填完整域名（如 <code>app.example.com</code>），只填前缀会导致访问 404。</p>
     </div>
   </section>
 

@@ -83,7 +83,7 @@ h3{font-size:12px;margin:18px 0 8px;color:var(--muted);font-weight:600;letter-sp
 .kv span{font-size:13px;font-weight:600;word-break:break-all}
 
 /* 按钮 */
-.btn-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.btn-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;align-items:center}
 .btn-row.compact{margin:0}
 button{
   border:none;border-radius:14px;padding:12px 20px;font-size:14px;font-weight:600;
@@ -95,7 +95,9 @@ button.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));c
 button.ghost{background:transparent}
 button.danger{color:var(--err);border-color:rgba(248,81,73,.35)}
 button:disabled{opacity:.45}
-.btn-row.compact button{padding:8px 14px;font-size:12px;border-radius:12px}
+.btn-row.compact button{padding:8px 14px;font-size:12px;border-radius:12px;min-height:34px}
+.btn-row button{min-height:44px}
+.btn-row button.small{min-height:36px}
 
 /* 分段选择 */
 .segmented{display:flex;gap:6px;padding:5px;border-radius:18px;background:rgba(0,0,0,.22);border:1px solid var(--card-border)}
@@ -116,7 +118,7 @@ textarea:focus,input:focus{border-color:var(--accent)}
 .field-grid input{margin-top:0}
 .field-grid input:first-child{flex:1}
 .field-grid input:last-child{width:96px;flex:0 0 auto}
-.field-grid button{margin-top:0;flex:0 0 auto}
+.field-grid button{margin-top:0;flex:0 0 auto;min-height:44px;padding:12px 18px}
 .hint{font-size:12px;color:var(--muted);line-height:1.65;margin:10px 0 0}
 .hint-inline{font-size:11px;color:var(--muted);margin-left:8px}
 .mode-pane{margin-top:16px}
@@ -202,7 +204,7 @@ body[data-theme="light"] .tunnel.running{background:rgba(26,127,55,.07)}
 .tunnel-title{flex:1;min-width:0}
 .tunnel-title h4{margin:0;font-size:14px;font-weight:700;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tunnel-title p{margin:2px 0 0;font-size:11px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.tunnel-head button{padding:7px 13px;font-size:12px;border-radius:11px;flex:0 0 auto}
+.tunnel-head button{padding:7px 13px;font-size:12px;border-radius:11px;flex:0 0 auto;min-width:62px;min-height:32px;text-align:center}
 .tunnel-head button.armed{background:rgba(248,81,73,.16);border-color:rgba(248,81,73,.5);color:var(--err)}
 
 /* 域名 chips */
@@ -232,8 +234,16 @@ body[data-theme="light"] .tunnel.running{background:rgba(26,127,55,.07)}
 /* 内联添加域名 */
 .host-add{display:flex;gap:8px;margin-top:9px}
 .host-add input{margin-top:0;flex:1;padding:9px 12px;font-size:12px;border-radius:11px}
-.host-add button{margin:0;padding:9px 16px;font-size:12px;border-radius:11px;flex:0 0 auto}
+.host-add button{margin:0;padding:9px 16px;font-size:12px;border-radius:11px;flex:0 0 auto;min-height:38px}
 button.small{padding:9px 15px;font-size:12px;border-radius:12px}
+
+/* 需重启标记 */
+.nr{
+  display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;
+  font-size:10px;font-weight:600;line-height:1.5;letter-spacing:.2px;
+  background:rgba(246,130,31,.18);color:var(--accent2);vertical-align:1px;
+}
+body[data-theme="light"] .nr{background:rgba(232,111,0,.14);color:#b45309}
 
 /* 分隔线 */
 .divider{height:1px;background:var(--card-border);margin:18px 0 4px}

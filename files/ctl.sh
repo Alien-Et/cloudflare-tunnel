@@ -269,6 +269,7 @@ start_cf() {
   fi
   setsid $CMD >>"\$LOG" 2>&1 &
   CF_PID=\$!
+  echo "\$CF_PID" > "$RUN_DIR/$name.cf.pid"
   echo "[\$(date '+%F %T')] [$name] cloudflared 启动 pid=\$CF_PID" >>"\$LOG"
 }
 
@@ -276,6 +277,7 @@ kill_cf() {
   [ -n "\$CF_PID" ] || return 0
   # setsid 后 cloudflared 是独立进程组组长，-$CF_PID 只杀它，不会波及守护脚本
   kill -KILL -"\$CF_PID" 2>/dev/null || kill -KILL "\$CF_PID" 2>/dev/null
+  rm -f "$RUN_DIR/$name.cf.pid"
   CF_PID=""
 }
 
@@ -335,9 +337,21 @@ start_one() {
 
 stop_one() {
   name=$1
+  # 先杀守护脚本，防止它把 cloudflared 再拉起来
   p=$(pid_of "$name" 2>/dev/null)
-  kill_group "$p"
-  rm -f "$RUN_DIR/$name.pid"
+  [ -n "$p" ] && kill -KILL "$p" 2>/dev/null
+  # cloudflared 用 setsid 启动，是独立进程组，按记录的 pid 杀
+  cf=""
+  [ -f "$RUN_DIR/$name.cf.pid" ] && cf=$(cat "$RUN_DIR/$name.cf.pid" 2>/dev/null)
+  if [ -n "$cf" ] && kill -0 "$cf" 2>/dev/null; then
+    kill -KILL -"$cf" 2>/dev/null || kill -KILL "$cf" 2>/dev/null
+  fi
+  # 兜底：按隧道配置文件精确匹配残留进程
+  for q in $(pgrep -f "cloudflared.*tunnels/$name.yml" 2>/dev/null); do
+    kill -KILL "$q" 2>/dev/null
+  done
+  rm -f "$RUN_DIR/$name.pid" "$RUN_DIR/$name.cf.pid"
+  sleep 1
   json_ok ""
 }
 
@@ -501,7 +515,13 @@ do_route_add() {
     rc=$?
     if [ $rc -ne 0 ]; then cat "$RUN_DIR/route.log"; json_err "DNS 路由失败，查看日志"; return 1; fi
   fi
-  json_ok ""
+  was_running=false
+  pid_of "$name" >/dev/null 2>&1 && was_running=true
+  if [ "$was_running" = true ]; then
+    stop_one "$name" >/dev/null 2>&1
+    start_one "$name" >/dev/null 2>&1
+  fi
+  json_ok ",\"restarted\":$was_running"
 }
 
 # ---------- CF API（删 DNS 记录） ----------
@@ -542,10 +562,16 @@ do_route_del() {
     new="$new $h"
   done
   write_yml "$name" "$uuid" "$port" $new
+  was_running=false
+  pid_of "$name" >/dev/null 2>&1 && was_running=true
+  if [ "$was_running" = true ]; then
+    stop_one "$name" >/dev/null 2>&1
+    start_one "$name" >/dev/null 2>&1
+  fi
   if cf_dns_delete "$host"; then
-    json_ok ',"dnsDeleted":true'
+    json_ok ",\"dnsDeleted\":true,\"restarted\":$was_running"
   else
-    json_ok ',"dnsDeleted":false,"note":"本地已移除，云端 DNS 删除失败，请到 CF 后台手动删"'
+    json_ok ",\"dnsDeleted\":false,\"restarted\":$was_running,\"note\":\"本地已移除，云端 DNS 删除失败，请到 CF 后台手动删\""
   fi
 }
 
