@@ -361,6 +361,7 @@
     panel.appendChild(kv('目标', t.target || '-', true));
     panel.appendChild(kv('配置', 'tunnels/' + t.name + '.yml', true));
     panel.appendChild(kv('PID', t.pid ? String(t.pid) : '-', false));
+    if (t.hostHeader) panel.appendChild(kv('Host', String(t.hostHeader), true));
     el.appendChild(panel);
 
     return el;
@@ -668,20 +669,24 @@
     var name = $('#newName').value.trim();
     var target = $('#newTarget').value.trim() || '127.0.0.1:5244';
     var host = $('#newHost').value.trim();
+    var hostHdr = ($('#newHostHdr') || {}).value ? $('#newHostHdr').value.trim() : '';
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) return toast('隧道名只能包含字母、数字、-、_', true);
     if (!/^[A-Za-z0-9.:_-]{1,64}$/.test(target)) return toast('目标地址不合法', true);
     var tp = target.indexOf(':') >= 0 ? target.split(':').pop() : target;
     if (!/^[0-9]{1,5}$/.test(tp)) return toast('端口不合法', true);
     if (host && !/^[A-Za-z0-9.-]{1,128}$/.test(host)) return toast('域名不合法', true);
     if (host && host.indexOf('.') === -1) return toast('请填完整域名，如 ' + host + '.example.com', true);
+    if (hostHdr && !/^[A-Za-z0-9.:_-]{1,64}$/.test(hostHdr)) return toast('源站 Host 不合法', true);
     toast('创建中，请稍候…');
-    var cmd = CTL + ' tunnel-create ' + name + ' ' + target + (host ? ' ' + host : '');
+    var cmd = CTL + ' tunnel-create ' + name + ' ' + target + ' ' + (host || '-') +
+              (hostHdr ? ' ' + hostHdr : '');
     var r = await exec(cmd, 60000);
     var j = parseJson(r.out);
     if (j && j.ok) {
       toast('已创建 ' + name);
       $('#newName').value = '';
       $('#newHost').value = '';
+      if ($('#newHostHdr')) $('#newHostHdr').value = '';
       lastTunnelSig = '';
       await refreshAll();
     } else {

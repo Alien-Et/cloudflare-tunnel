@@ -246,6 +246,13 @@ host_of() {
   target_of "$1" 2>/dev/null | sed 's/:.*//'
 }
 
+# 源站 Host 头（可选）：存在 tunnels/<name>.hosthdr 时，write_yml 会写进 originRequest
+hdr_of() {
+  f="$TUNNEL_DIR/$1.hosthdr"
+  [ -f "$f" ] && head -1 "$f"
+  return 0
+}
+
 write_yml() {
   name=$1; uuid=$2; target=$3
   shift 3
@@ -260,9 +267,14 @@ write_yml() {
       # 没有域名：直接转发到目标（catch-all）
       echo "  - service: http://$tp:$tport"
     else
+      yh=$(hdr_of "$name")
       for h in "$@"; do
         echo "  - hostname: $h"
         echo "    service: http://$tp:$tport"
+        if [ -n "$yh" ]; then
+          echo "    originRequest:"
+          echo "      httpHostHeader: $yh"
+        fi
       done
       echo "  - service: http_status:404"
     fi
@@ -730,7 +742,7 @@ do_tunnel_forget() {
   name=$1
   [ -z "$name" ] && { json_err "缺少隧道名"; return 1; }
   stop_one "$name" >/dev/null
-  rm -f "$TUNNEL_DIR/$name.yml" "$TUNNEL_DIR/$name.json" \
+  rm -f "$TUNNEL_DIR/$name.yml" "$TUNNEL_DIR/$name.json" "$TUNNEL_DIR/$name.hosthdr" \
         "$RUN_DIR/run-$name.sh" "$RUN_DIR/$name.pid" "$RUN_DIR/$name.cf.pid"
   json_ok ""
 }
@@ -746,8 +758,8 @@ do_tunnel_status() {
     p=$(pid_of "$name" 2>/dev/null) || p=""
     if [ -n "$p" ]; then r=true; else r=false; fi
     [ $first -eq 0 ] && printf ','; first=0
-    printf '{"name":"%s","uuid":"%s","running":%s,"pid":"%s","hosts":"%s","port":"%s","target":"%s"}' \
-      "$name" "$uuid" "$r" "$p" "$hosts" "$port" "$target"
+    printf '{"name":"%s","uuid":"%s","running":%s,"pid":"%s","hosts":"%s","port":"%s","target":"%s","hostHeader":"%s"}' \
+      "$name" "$uuid" "$r" "$p" "$hosts" "$port" "$target" "$(hdr_of "$name")"
   done
   printf ']\n'
 }
@@ -759,7 +771,8 @@ do_tunnel_list() {
 }
 
 do_tunnel_create() {
-  name=$1; target=${2:-127.0.0.1:5244}; host=${3:-}
+  name=$1; target=${2:-127.0.0.1:5244}; host=${3:-}; hosthdr=${4:-}
+  [ "$host" = "-" ] && host=""   # 占位符：只想传 Host 头、不建域名时用
   [ -z "$name" ] && { json_err "缺少隧道名"; return 1; }
   case "$name" in *[!A-Za-z0-9_-]*) json_err "隧道名不合法"; return 1;; esac
   # 目标校验：IP:端口 / 主机名:端口 / 纯端口
@@ -778,9 +791,21 @@ do_tunnel_create() {
   echo "$out" > "$RUN_DIR/create.log"
   uuid=$(echo "$out" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1)
   [ -z "$uuid" ] && { json_err "创建失败，查看 .run/create.log"; return 1; }
+  if [ -n "$hosthdr" ]; then
+    case "$hosthdr" in *[!A-Za-z0-9.:_-]*) json_err "Host 头不合法"; return 1;; esac
+    printf '%s\n' "$hosthdr" > "$TUNNEL_DIR/$name.hosthdr"
+  fi
   if [ -n "$host" ]; then
     write_yml "$name" "$uuid" "$target" "$host"
-    "$BIN" tunnel --origincert "$CERT" route dns "$name" "$host" > "$RUN_DIR/route.log" 2>&1
+    if ! "$BIN" tunnel --origincert "$CERT" route dns "$name" "$host" > "$RUN_DIR/route.log" 2>&1; then
+      # 记录已存在（1003）通常是重建隧道后 DNS 还指着旧 UUID，用 API 改指
+      if grep -qE '1003|already exists' "$RUN_DIR/route.log" && cf_dns_upsert "$host" "$uuid"; then
+        echo "[$(date '+%F %T')] route dns 记录已存在，已通过 API 改指到 $uuid" >> "$RUN_DIR/route.log"
+      else
+        json_err "隧道已创建，但域名 $host 的 DNS 记录写入失败：$(tr -d '\n' < "$RUN_DIR/route.log" | head -c 200)"
+        return 1
+      fi
+    fi
   else
     write_yml "$name" "$uuid" "$target"
   fi
@@ -819,7 +844,7 @@ do_tunnel_delete() {
       return 1
     fi
   fi
-  rm -f "$TUNNEL_DIR/$name.yml" "$TUNNEL_DIR/$name.json" "$RUN_DIR/run-$name.sh" "$RUN_DIR/$name.pid" "$RUN_DIR/$name.cf.pid"
+  rm -f "$TUNNEL_DIR/$name.yml" "$TUNNEL_DIR/$name.json" "$TUNNEL_DIR/$name.hosthdr" "$RUN_DIR/run-$name.sh" "$RUN_DIR/$name.pid" "$RUN_DIR/$name.cf.pid"
   json_ok ""
 }
 
@@ -836,9 +861,13 @@ do_route_add() {
   write_yml "$name" "$uuid" "$target" $old "$host"
   if [ -s "$CERT" ]; then
     gen_resolv
-    "$BIN" tunnel --origincert "$CERT" route dns "$name" "$host" > "$RUN_DIR/route.log" 2>&1
-    rc=$?
-    if [ $rc -ne 0 ]; then cat "$RUN_DIR/route.log"; json_err "DNS 路由失败，查看日志"; return 1; fi
+    if ! "$BIN" tunnel --origincert "$CERT" route dns "$name" "$host" > "$RUN_DIR/route.log" 2>&1; then
+      if grep -qE '1003|already exists' "$RUN_DIR/route.log" && cf_dns_upsert "$host" "$uuid"; then
+        echo "[$(date '+%F %T')] route dns 记录已存在，已通过 API 改指到 $uuid" >> "$RUN_DIR/route.log"
+      else
+        cat "$RUN_DIR/route.log"; json_err "DNS 路由失败，查看日志"; return 1
+      fi
+    fi
   fi
   was_running=false
   pid_of "$name" >/dev/null 2>&1 && was_running=true
@@ -876,6 +905,31 @@ cf_dns_delete() {
   echo "$resp" | grep -q '"success":true' || { json_err "CF API 删除失败"; return 1; }
 }
 
+# 把 host 的 DNS 记录指向指定隧道：存在则改，不存在则建。
+# 用于「域名上还挂着旧隧道 UUID」的场景——cloudflared route dns 会因
+# 记录已存在直接失败（code 1003），只能走 API 改。
+cf_dns_upsert() {
+  host=$1; uuid=$2
+  [ -z "$host" ] || [ -z "$uuid" ] && return 1
+  cf_cred || return 1
+  tgt="${uuid}.cfargotunnel.com"
+  api="https://api.cloudflare.com/client/v4/zones/$CF_ZONE/dns_records"
+  resp=$(curl -skS -m 12 -H "Authorization: Bearer $CF_TOKEN" \
+    "$api?name=$host&per_page=100" 2>/dev/null)
+  rid=$(echo "$resp" | grep -o '"id":"[0-9a-f]\{32\}"' | head -1 | cut -d'"' -f4)
+  body="{\"type\":\"CNAME\",\"name\":\"$host\",\"content\":\"$tgt\",\"proxied\":true,\"ttl\":1}"
+  if [ -n "$rid" ]; then
+    out=$(curl -skS -m 12 -X PATCH \
+      -H "Authorization: Bearer $CF_TOKEN" -H 'Content-Type: application/json' \
+      --data "$body" "$api/$rid" 2>/dev/null)
+  else
+    out=$(curl -skS -m 12 -X POST \
+      -H "Authorization: Bearer $CF_TOKEN" -H 'Content-Type: application/json' \
+      --data "$body" "$api" 2>/dev/null)
+  fi
+  echo "$out" | grep -q '"success":true'
+}
+
 do_route_del() {
   name=$1; host=$2
   yml="$TUNNEL_DIR/$name.yml"
@@ -899,6 +953,28 @@ do_route_del() {
   else
     json_ok ",\"dnsDeleted\":false,\"restarted\":$was_running,\"note\":\"本地已移除，云端 DNS 删除失败，请到 CF 后台手动删\""
   fi
+}
+
+# 设置/清除某条隧道的源站 Host 头。传 - 或空串表示清除（恢复透传原 Host）
+do_set_host_header() {
+  name=$1; hdr=$2
+  [ -z "$name" ] && { json_err "缺少隧道名"; return 1; }
+  [ -f "$TUNNEL_DIR/$name.yml" ] || { json_err "隧道不存在: $name"; return 1; }
+  case "$hdr" in
+    ""|-|-) rm -f "$TUNNEL_DIR/$name.hosthdr" ;;
+    *[!A-Za-z0-9.:_-]*) json_err "Host 头不合法"; return 1 ;;
+    *) printf '%s\n' "$hdr" > "$TUNNEL_DIR/$name.hosthdr" ;;
+  esac
+  uuid=$(uuid_of "$name"); target=$(target_of "$name" 2>/dev/null)
+  [ -z "$target" ] && target="127.0.0.1:$(port_of "$name")"
+  write_yml "$name" "$uuid" "$target" $(hosts_of "$name")
+  was_running=false
+  pid_of "$name" >/dev/null 2>&1 && was_running=true
+  if [ "$was_running" = true ]; then
+    stop_one "$name" >/dev/null 2>&1
+    start_one "$name" >/dev/null 2>&1
+  fi
+  json_ok ",\"hostHeader\":\"${hdr}\",\"restarted\":$was_running"
 }
 
 # ---------- 设置 ----------
@@ -986,6 +1062,7 @@ case "$1" in
   get-file) shift; do_get_file "$@" ;;
   tunnel-list) do_tunnel_list ;;
   tunnel-create) shift; do_tunnel_create "$@" ;;
+  set-host-header) shift; do_set_host_header "$@" ;;
   scan-lan) do_scan_lan ;;
   scan-port) shift; do_scan_port "$@" ;;
   tunnel-delete) shift; do_tunnel_delete "$@" ;;

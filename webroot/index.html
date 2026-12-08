@@ -155,12 +155,14 @@
         <button id="btnScan" class="ghost">扫描</button>
       </div>
       <input id="newHost" placeholder="域名（可选），如 cf.example.com" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="cf-new-host">
+      <input id="newHostHdr" placeholder="源站 Host（可选），如 192.168.31.1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="cf-new-hosthdr">
       <div class="btn-row">
         <button id="btnCreateTunnel" class="primary">创建隧道</button>
       </div>
       <p class="hint">目标地址支持 <code>IP:端口</code>（局域网设备）或只填端口（本机）。点「扫描」可自动发现局域网设备和开放端口。</p>
       <p class="hint">创建后自动生成 <code>tunnels/&lt;名字&gt;.yml</code> 和凭据，域名会自动建 CNAME。多隧道可同时运行。</p>
       <p class="hint">域名必须填完整域名（如 <code>app.example.com</code>），只填前缀会导致访问 404。</p>
+      <p class="hint">源站 Host 一般留空。若目标设备按域名分流（如路由器、NAS），转发回来可能形成回环报 1000，这时填设备的 <code>IP</code> 或它认识的域名。</p>
 
       <!-- 局域网扫描面板 -->
       <div id="scanPanel" class="scan-panel" hidden>

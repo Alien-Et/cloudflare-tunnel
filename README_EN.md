@@ -16,7 +16,8 @@ Run Cloudflare Tunnel on your phone: auto-start on boot, always-on daemon, full 
 - **Self-healing**: restarts 5 seconds after exit; the watchdog only trusts metrics `/ready`, so idle tunnels are never killed; 1 MB log rotation
 - **External credentials**: stored in `/data/adb/cloudflared/`, survives module upgrades
 - **DNS cleanup**: deleting a hostname in the WebUI also removes the Cloudflare DNS record via the API
-- **Tunnels page + cloud reconciliation**: a dedicated Tunnels tab centralises local tunnels. Each card stays compact (name and hostnames only) and a Details toggle expands the full UUID, target, config path and PID inline, every field one-tap copyable. It can also sync Cloudflare's tunnel list and flag **cloud orphans** (on CF but gone locally, which squat the tunnel name) and **dead local records** (local config with no CF tunnel), with one-tap cleanup
+- **Tunnels page + cloud reconciliation**: a dedicated Tunnels tab centralises local tunnels. Each card stays compact (name and hostnames only) and a Details toggle expands the full UUID, target, config path, PID and origin Host inline, every field one-tap copyable. It can also sync Cloudflare's tunnel list and flag **cloud orphans** (on CF but gone locally, which squat the tunnel name) and **dead local records** (local config with no CF tunnel), with one-tap cleanup
+- **DNS record self-healing**: after a tunnel is recreated the hostname often still points at the old UUID, and `route dns` fails with "record already exists" (1003). The module detects this and repoints the record to the current tunnel through the API instead of failing silently and leaving 1033/1036 behind
 - **LAN reverse proxy**: the target accepts `127.0.0.1:port`, a LAN `IP:port`, or a bare port; the WebUI can scan the local subnet for online hosts and then scan common ports with service names, preferring the root manager's busybox `nc` (2-3x faster than system toybox), or you can type the port by hand
 - **Four architectures**: arm64 / arm / x86_64 / x86
 
@@ -56,6 +57,7 @@ The tunnel target defaults to `127.0.0.1:5244` but can point at another device o
 - Click "Scan": it auto-detects the current Wi-Fi subnet (`192.168.1.x`, `10.0.0.x`, whatever your router uses, and never gets fooled by VPN subnets), then lists online hosts, pick one and scan common ports (about 60, labelled with service names); tap a port to fill it in
 - If the port you need is not listed, type it after `IP:`
 - With no hostname the ingress uses a catch-all rule straight to that target
+- **Origin Host**: if the target device routes by hostname (routers, NAS boxes), forwarding the original Host back can loop and produce error 1000; fill the device IP (e.g. `192.168.31.1`) into Origin Host and cloudflared will use it when talking to the origin. Leave it empty in the normal case
 - Scanning prefers the busybox `nc -z` shipped with KernelSU / Magisk / APatch and falls back to system toybox
 
 ## Directories
