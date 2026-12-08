@@ -1,0 +1,639 @@
+#!/system/bin/sh
+# Cloudflare Tunnel 控制脚本（root 执行，WebUI 调用）
+MODDIR=$(cd "${0%/*}/.." 2>/dev/null && pwd)
+DATA_DIR=/data/adb/cloudflared
+RUN_DIR="$DATA_DIR/.run"
+RESOLV="$DATA_DIR/resolv.conf"
+TUNNEL_DIR="$DATA_DIR/tunnels"
+BIN="$MODDIR/bin/cloudflared-android"
+ENV_FILE="$DATA_DIR/cloudflared.env"
+LOG_FILE="$DATA_DIR/cloudflared.log"
+CERT="$DATA_DIR/cert.pem"
+CTL="$MODDIR/files/ctl.sh"
+DNS_PROBE_NAME=region1.v2.argotunnel.com
+
+mkdir -p "$DATA_DIR" "$RUN_DIR" "$TUNNEL_DIR" "$RUN_DIR/home"
+chmod 700 "$DATA_DIR" "$RUN_DIR" 2>/dev/null
+
+# 从 WebUI(ksu.exec) 启动会继承 KSU 管理器的应用 cgroup，
+# 管理器切后台被系统冻结时会把隧道进程一起冻住（进程还活着但完全停摆，表现为 502/1033）。
+# 把自己移回根 cgroup，后续 fork 的守护脚本/cloudflared 全部继承。
+echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null
+
+if [ ! -f "$ENV_FILE" ]; then
+  printf 'MODE=token\nCURRENT=\nPROTOCOL=http2\nDNS_MODE=auto\nDNS1=\nDNS2=\n' > "$ENV_FILE"
+fi
+. "$ENV_FILE" 2>/dev/null
+PROTO=http2   # 固定 HTTP/2（QUIC 在部分网络下会被 NAT 掐断导致 1033）
+DNS_MODE=${DNS_MODE:-auto}
+
+json_ok() { printf '{"ok":true%s}\n' "$*"; }
+json_err() { printf '{"ok":false,"msg":"%s"}\n' "$1"; }
+
+# ---------- 互斥锁：防止 WebUI 连点导致多个 restart 并发打架 ----------
+LOCK="$RUN_DIR/.ctl.lock"
+acquire_lock() {
+  i=0
+  while [ $i -lt 60 ]; do
+    if mkdir "$LOCK" 2>/dev/null; then
+      echo $$ > "$LOCK/pid"
+      trap 'release_lock' EXIT INT TERM
+      return 0
+    fi
+    # 锁持有者已死则清理
+    LP=$(cat "$LOCK/pid" 2>/dev/null)
+    if [ -n "$LP" ] && ! kill -0 "$LP" 2>/dev/null; then
+      rm -rf "$LOCK" 2>/dev/null
+      continue
+    fi
+    i=$((i + 1))
+    sleep 0.5
+  done
+  return 1
+}
+release_lock() {
+  [ -f "$LOCK/pid" ] && [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK" 2>/dev/null
+}
+
+
+save_env() {
+  {
+    echo "MODE=$MODE"
+    echo "CURRENT=${CURRENT:-}"
+    echo "PROTOCOL=http2"
+    echo "DNS_MODE=$DNS_MODE"
+    echo "DNS1=${DNS1:-}"
+    echo "DNS2=${DNS2:-}"
+  } > "$ENV_FILE"
+}
+
+# ---------- DNS ----------
+# 候选：名字|明文nameserver|测速URL
+dns_candidates() {
+  cat <<CAND
+ali|223.5.5.5|http://223.5.5.5/resolve?name=$DNS_PROBE_NAME\&type=A
+ali2|223.6.6.6|http://223.6.6.6/resolve?name=$DNS_PROBE_NAME\&type=A
+tencent|119.29.29.29|https://doh.pub/dns-query?name=$DNS_PROBE_NAME\&type=A
+tencent2|182.254.116.116|https://dns.tencent.com/dns-query?name=$DNS_PROBE_NAME\&type=A
+google|8.8.8.8|https://dns.google/resolve?name=$DNS_PROBE_NAME\&type=A
+google2|8.8.4.4|https://dns.google/resolve?name=$DNS_PROBE_NAME\&type=A
+cf|1.1.1.1|https://cloudflare-dns.com/dns-query?name=$DNS_PROBE_NAME\&type=A
+cf2|1.0.0.1|https://cloudflare-dns.com/dns-query?name=$DNS_PROBE_NAME\&type=A
+CAND
+}
+
+dns_measure() {
+  url=$1
+  r=$(curl -skS -m 2 -H 'accept: application/dns-json' -o /dev/null -w '%{http_code} %{time_total}' "$url" 2>/dev/null)
+  code=$(echo "$r" | awk '{print $1}')
+  t=$(echo "$r" | awk '{print $2}')
+  if [ "$code" = "200" ] && [ -n "$t" ]; then
+    awk -v t="$t" 'BEGIN{printf "%d", t*1000}'
+  else
+    echo 99999
+  fi
+}
+
+# 自动挑最快的两个可用 nameserver，写全局 DNS_BEST
+dns_pick() {
+  tmp="$RUN_DIR/dns-probe.txt"
+  : > "$tmp"
+  dns_candidates | while IFS='|' read -r nm ip url; do
+    (
+      ms=$(dns_measure "$url")
+      printf '%s %s %s\n' "$ms" "$ip" "$nm" >> "$tmp"
+    ) &
+  done
+  wait
+  sort -n "$tmp" | head -2 | awk '{print $2}' > "$RUN_DIR/dns-best.txt"
+}
+
+gen_resolv() {
+  ns1=""; ns2=""
+  case "$DNS_MODE" in
+    auto)
+      dns_pick
+      ns1=$(sed -n '1p' "$RUN_DIR/dns-best.txt" 2>/dev/null)
+      ns2=$(sed -n '2p' "$RUN_DIR/dns-best.txt" 2>/dev/null)
+      [ -z "$ns1" ] && ns1=223.5.5.5
+      [ -z "$ns2" ] && ns2=119.29.29.29
+      ;;
+    ali)    ns1=223.5.5.5;       ns2=223.6.6.6 ;;
+    tencent) ns1=119.29.29.29;   ns2=182.254.116.116 ;;
+    google) ns1=8.8.8.8;         ns2=8.8.4.4 ;;
+    cf)     ns1=1.1.1.1;         ns2=1.0.0.1 ;;
+    custom) ns1=${DNS1:-223.5.5.5}; ns2=${DNS2:-119.29.29.29} ;;
+    *)      ns1=223.5.5.5;       ns2=119.29.29.29 ;;
+  esac
+  {
+    echo "nameserver $ns1"
+    [ -n "$ns2" ] && echo "nameserver $ns2"
+  } > "$RESOLV"
+}
+
+do_dns_probe() {
+  d="$RUN_DIR/dns-probe-$$"
+  mkdir -p "$d"
+  dns_candidates | while IFS='|' read -r nm ip url; do
+    (
+      ms=$(dns_measure "$url")
+      printf '{"name":"%s","ip":"%s","ms":%s,"ok":%s,"mode":"%s"}\n' \
+        "$nm" "$ip" "$ms" "$([ "$ms" -lt 99999 ] && echo true || echo false)" "$DNS_MODE" > "$d/$nm"
+    ) &
+  done
+  wait
+  printf '['
+  first=1
+  for f in "$d"/*; do
+    [ -f "$f" ] || continue
+    [ $first -eq 0 ] && printf ','
+    first=0
+    cat "$f"
+  done
+  printf ']\n'
+  rm -rf "$d"
+}
+
+do_set_dns() {
+  m=$1
+  case "$m" in auto|ali|tencent|google|cf|custom) ;; *) json_err "未知 DNS 模式"; return 1;; esac
+  DNS_MODE=$m
+  [ -n "$2" ] && DNS1=$2
+  [ -n "$3" ] && DNS2=$3
+  save_env
+  gen_resolv
+  json_ok ",\"dnsMode\":\"$DNS_MODE\""
+}
+
+rotate_log() {
+  if [ -f "$LOG_FILE" ]; then
+    sz=$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)
+    [ "$sz" -gt 1048576 ] && mv -f "$LOG_FILE" "$LOG_FILE.1"
+  fi
+}
+
+pid_of() {
+  f="$RUN_DIR/$1.pid"
+  if [ -f "$f" ]; then
+    p=$(cat "$f" 2>/dev/null)
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+      echo "$p"
+      return 0
+    fi
+    rm -f "$f"
+  fi
+  return 1
+}
+
+hosts_of() {
+  yml="$TUNNEL_DIR/$1.yml"
+  [ -f "$yml" ] || return 1
+  grep -E '^[[:space:]]*-[[:space:]]*hostname:' "$yml" 2>/dev/null | sed 's/.*hostname:[[:space:]]*//' | tr '\n' ' '
+}
+
+uuid_of() {
+  yml="$TUNNEL_DIR/$1.yml"
+  [ -f "$yml" ] || return 1
+  grep -E '^tunnel:' "$yml" | head -1 | sed 's/^tunnel:[[:space:]]*//'
+}
+
+port_of() {
+  yml="$TUNNEL_DIR/$1.yml"
+  [ -f "$yml" ] || return 1
+  grep -E '^[[:space:]]*service:[[:space:]]*http://127\.0\.0\.1:' "$yml" 2>/dev/null | head -1 | sed 's|.*127\.0\.0\.1:||' | tr -d ' \r'
+}
+
+write_yml() {
+  name=$1; uuid=$2; port=$3
+  shift 3
+  yml="$TUNNEL_DIR/$name.yml"
+  {
+    echo "tunnel: $uuid"
+    echo "credentials-file: $TUNNEL_DIR/$name.json"
+    echo "ingress:"
+    for h in "$@"; do
+      echo "  - hostname: $h"
+      echo "    service: http://127.0.0.1:$port"
+    done
+    echo "  - service: http_status:404"
+  } > "$yml"
+  chmod 600 "$yml"
+}
+
+kill_group() {
+  p=$1
+  [ -z "$p" ] && return 0
+  kill -TERM -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
+  # 等进程组真正消失：cloudflared graceful shutdown 期间还会重连，必须等它彻底退出
+  i=0
+  while [ $i -lt 25 ]; do
+    kill -0 "$p" 2>/dev/null || break
+    i=$((i + 1))
+    sleep 0.2
+  done
+  kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
+  sleep 1
+}
+
+# 守护循环：前台跑 cloudflared，退出即重启，不用 wait/kill -0 轮询（避免假死）
+make_runner() {
+  target=$1     # yml 路径或 token 模式标记
+  name=$2
+  # 每隧道独立 metrics 端口（按名字 hash 固定，避免冲突）
+  MPORT=$((39000 + $(echo -n "$name" | cksum | awk '{print $1}') % 1000))
+  if [ "$target" = "__TOKEN__" ]; then
+    CMD="'$BIN' tunnel --protocol http2 --metrics 127.0.0.1:$MPORT --no-autoupdate run"
+  else
+    CMD="'$BIN' tunnel --origincert '$CERT' --config '$target' --protocol http2 --metrics 127.0.0.1:$MPORT --no-autoupdate run"
+  fi
+  cat > "$RUN_DIR/run-$name.sh" <<RUNEOF
+#!/system/bin/sh
+# 守护脚本：cloudflared 后台跑 + 独立看门狗（解决卡死不退出的假死）
+echo \$\$ > "$RUN_DIR/$name.pid"
+# 防系统冻结：移出 KSU 管理器应用 cgroup（WebUI 启动会继承它）
+echo \$\$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null
+MPORT=$MPORT
+LOG=$LOG_FILE
+
+start_cf() {
+  # auto DNS：每次启动前重新探测
+  . "$ENV_FILE" 2>/dev/null
+  if [ "\${DNS_MODE:-auto}" = "auto" ]; then
+    "$CTL" dns-refresh >/dev/null 2>&1
+  fi
+  setsid $CMD >>"\$LOG" 2>&1 &
+  CF_PID=\$!
+  echo "[\$(date '+%F %T')] [$name] cloudflared 启动 pid=\$CF_PID" >>"\$LOG"
+}
+
+kill_cf() {
+  [ -n "\$CF_PID" ] || return 0
+  # setsid 后 cloudflared 是独立进程组组长，-$CF_PID 只杀它，不会波及守护脚本
+  kill -KILL -"\$CF_PID" 2>/dev/null || kill -KILL "\$CF_PID" 2>/dev/null
+  CF_PID=""
+}
+
+STOP_FLAG="$RUN_DIR/stop-$name"
+rm -f "\$STOP_FLAG"
+start_cf
+FAIL=0
+while true; do
+  sleep 20
+  # 用户手动停止：守护脚本主动退出，不再拉起
+  if [ -f "\$STOP_FLAG" ]; then
+    echo "[\$(date '+%F %T')] [$name] 收到停止信号，守护退出" >>"\$LOG"
+    kill_cf
+    exit 0
+  fi
+  # 1) 进程死了 -> 重启
+  if ! kill -0 "\$CF_PID" 2>/dev/null; then
+    echo "[\$(date '+%F %T')] [$name] 进程已退出，重启" >>"\$LOG"
+    FAIL=0
+    sleep 2
+    start_cf
+    continue
+  fi
+  # 2) 活着但假死：只认 metrics 健康检查（空闲隧道不写日志是正常的，不能用日志判断）
+  HEALTHY=1
+  curl -sf --noproxy '*' -m 5 "http://127.0.0.1:\$MPORT/ready" >/dev/null 2>&1 || HEALTHY=0
+  if [ "\$HEALTHY" = "0" ]; then
+    FAIL=\$((FAIL + 1))
+  else
+    FAIL=0
+  fi
+  # 连续 4 次（约 80 秒）健康检查失败才重启，避免重启循环
+  if [ "\$FAIL" -ge 4 ]; then
+    echo "[\$(date '+%F %T')] [$name] 健康检查连续 \$FAIL 次失败，强制重启" >>"\$LOG"
+    FAIL=0
+    kill_cf
+    sleep 2
+    start_cf
+  fi
+done
+RUNEOF
+  chmod 700 "$RUN_DIR/run-$name.sh"
+}
+
+start_one() {
+  name=$1
+  yml="$TUNNEL_DIR/$name.yml"
+  [ -f "$yml" ] || { json_err "隧道不存在: $name"; return 1; }
+  rm -f "$RUN_DIR/stop-$name"
+  pid_of "$name" >/dev/null && { json_ok ",\"pid\":$(pid_of $name)"; return 0; }
+  make_runner "$yml" "$name"
+  setsid "$RUN_DIR/run-$name.sh" > /dev/null 2>&1 < /dev/null &
+  sleep 1
+  p=$(pid_of "$name" 2>/dev/null)
+  if [ -n "$p" ]; then json_ok ",\"pid\":$p"; else json_err "启动失败"; fi
+}
+
+stop_one() {
+  name=$1
+  p=$(pid_of "$name" 2>/dev/null)
+  kill_group "$p"
+  rm -f "$RUN_DIR/$name.pid"
+  json_ok ""
+}
+
+do_start() {
+  gen_resolv
+  rotate_log
+  case "$MODE" in
+    token)
+      if [ ! -s "$DATA_DIR/token.txt" ]; then
+        json_err "token 为空，请先在 WebUI 保存 token"
+        return 1
+      fi
+      export TUNNEL_TOKEN=$(cat "$DATA_DIR/token.txt")
+      make_runner "__TOKEN__" token
+      setsid "$RUN_DIR/run-token.sh" > /dev/null 2>&1 < /dev/null &
+      sleep 2
+      p=$(pid_of token 2>/dev/null)
+      if [ -n "$p" ]; then json_ok ",\"pid\":$p"; else json_err "启动失败，请查看日志"; fi
+      ;;
+    cert|config)
+      started=0
+      for f in "$TUNNEL_DIR"/*.yml; do
+        [ -f "$f" ] || continue
+        name=$(basename "$f" .yml)
+        start_one "$name" >/dev/null 2>&1
+        started=$((started + 1))
+      done
+      if [ "$started" -eq 0 ]; then json_err "没有隧道，请先创建"; else json_ok ",\"started\":$started"; fi
+      ;;
+    *) json_err "未知模式: $MODE" ;;
+  esac
+}
+
+do_stop() {
+  # 0) 先给每个隧道写停止标志，让守护脚本自己退出（否则它会立刻把刚杀掉的进程拉起来）
+  for f in "$RUN_DIR"/*.pid; do
+    [ -f "$f" ] || continue
+    nm=$(basename "$f" .pid)
+    : > "$RUN_DIR/stop-$nm"
+  done
+  sleep 1
+  # 1) 再杀掉所有本模块的 cloudflared（setsid 独立进程组，只杀守护脚本会留孤儿）
+  pkill -KILL -f "$BIN tunnel" 2>/dev/null
+  # 2) 再杀守护脚本
+  for f in "$RUN_DIR"/*.pid; do
+    [ -f "$f" ] || continue
+    p=$(cat "$f" 2>/dev/null)
+    [ -z "$p" ] && continue
+    kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
+    i=0
+    while [ $i -lt 15 ]; do
+      kill -0 "$p" 2>/dev/null || break
+      i=$((i + 1))
+      sleep 0.2
+    done
+  done
+  rm -f "$RUN_DIR"/*.pid
+  # 3) 兜底：确认没有任何残留
+  i=0
+  while [ $i -lt 10 ]; do
+    pgrep -f "$BIN tunnel" >/dev/null 2>&1 || break
+    pkill -KILL -f "$BIN tunnel" 2>/dev/null
+    i=$((i + 1))
+    sleep 0.2
+  done
+  sleep 1
+  json_ok ""
+}
+
+do_status() {
+  running=false; total=0
+  for f in "$RUN_DIR"/*.pid; do
+    [ -f "$f" ] || continue
+    p=$(cat "$f" 2>/dev/null)
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then running=true; fi
+    total=$((total + 1))
+  done
+  ver=$(cat "$RUN_DIR/version.txt" 2>/dev/null)
+  if [ -z "$ver" ]; then
+    ver=$("$BIN" --version 2>/dev/null | awk '{print $3}')
+    [ -n "$ver" ] && echo "$ver" > "$RUN_DIR/version.txt"
+  fi
+  [ -z "$ver" ] && ver=unknown
+  [ -s "$CERT" ] && has_cert=true || has_cert=false
+  [ -s "$DATA_DIR/token.txt" ] && has_token=true || has_token=false
+  tcount=0
+  for f in "$TUNNEL_DIR"/*.yml; do [ -f "$f" ] && tcount=$((tcount + 1)); done
+  # 真正连上的连接数（看日志最近的 Registered）
+  conns=0
+  [ -f "$LOG_FILE" ] && conns=$(tail -n 60 "$LOG_FILE" | grep -c 'Registered tunnel connection')
+  printf '{"ok":true,"running":%s,"mode":"%s","version":"%s","processes":%d,"hasCert":%s,"hasToken":%s,"tunnels":%d,"protocol":"%s","dnsMode":"%s","conns":%d}\n' \
+    "$running" "$MODE" "$ver" "$total" "$has_cert" "$has_token" "$tcount" "$PROTO" "$DNS_MODE" "$conns"
+}
+
+do_tunnel_status() {
+  printf '['; first=1
+  for f in "$TUNNEL_DIR"/*.yml; do
+    [ -f "$f" ] || continue
+    name=$(basename "$f" .yml)
+    uuid=$(uuid_of "$name"); hosts=$(hosts_of "$name"); port=$(port_of "$name")
+    p=$(pid_of "$name" 2>/dev/null) || p=""
+    if [ -n "$p" ]; then r=true; else r=false; fi
+    [ $first -eq 0 ] && printf ','; first=0
+    printf '{"name":"%s","uuid":"%s","running":%s,"pid":"%s","hosts":"%s","port":"%s"}' \
+      "$name" "$uuid" "$r" "$p" "$hosts" "$port"
+  done
+  printf ']\n'
+}
+
+do_tunnel_list() {
+  [ -s "$CERT" ] || { json_err "缺少 cert.pem，请先完成账号授权"; return 1; }
+  gen_resolv
+  "$BIN" tunnel --origincert "$CERT" list --output json 2>&1
+}
+
+do_tunnel_create() {
+  name=$1; port=${2:-5244}; host=${3:-}
+  [ -z "$name" ] && { json_err "缺少隧道名"; return 1; }
+  case "$name" in *[!A-Za-z0-9_-]*) json_err "隧道名不合法"; return 1;; esac
+  [ -f "$TUNNEL_DIR/$name.yml" ] && { json_err "隧道已存在: $name"; return 1; }
+  [ -s "$CERT" ] || { json_err "缺少 cert.pem，请先完成账号授权"; return 1; }
+  gen_resolv
+  out=$("$BIN" tunnel --origincert "$CERT" create --credentials-file "$TUNNEL_DIR/$name.json" "$name" 2>&1)
+  echo "$out" > "$RUN_DIR/create.log"
+  uuid=$(echo "$out" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1)
+  [ -z "$uuid" ] && { json_err "创建失败，查看 .run/create.log"; return 1; }
+  if [ -n "$host" ]; then
+    write_yml "$name" "$uuid" "$port" "$host"
+    "$BIN" tunnel --origincert "$CERT" route dns "$name" "$host" > "$RUN_DIR/route.log" 2>&1
+  else
+    write_yml "$name" "$uuid" "$port"
+  fi
+  json_ok ",\"uuid\":\"$uuid\",\"name\":\"$name\""
+}
+
+do_tunnel_delete() {
+  name=$1
+  [ -z "$name" ] && { json_err "缺少隧道名"; return 1; }
+  stop_one "$name" >/dev/null
+  if [ -s "$CERT" ]; then
+    gen_resolv
+    "$BIN" tunnel --origincert "$CERT" delete "$name" > "$RUN_DIR/delete.log" 2>&1
+  fi
+  rm -f "$TUNNEL_DIR/$name.yml" "$TUNNEL_DIR/$name.json" "$RUN_DIR/run-$name.sh" "$RUN_DIR/$name.pid"
+  json_ok ""
+}
+
+do_route_add() {
+  name=$1; host=$2
+  [ -z "$name" ] || [ -z "$host" ] && { json_err "缺少参数"; return 1; }
+  case "$host" in *[!A-Za-z0-9.-]*) json_err "域名不合法"; return 1;; esac
+  yml="$TUNNEL_DIR/$name.yml"
+  [ -f "$yml" ] || { json_err "隧道不存在: $name"; return 1; }
+  uuid=$(uuid_of "$name"); port=$(port_of "$name"); [ -z "$port" ] && port=5244
+  old=$(hosts_of "$name")
+  for h in $old; do [ "$h" = "$host" ] && { json_err "域名已存在"; return 1; }; done
+  write_yml "$name" "$uuid" "$port" $old "$host"
+  if [ -s "$CERT" ]; then
+    gen_resolv
+    "$BIN" tunnel --origincert "$CERT" route dns "$name" "$host" > "$RUN_DIR/route.log" 2>&1
+    rc=$?
+    if [ $rc -ne 0 ]; then cat "$RUN_DIR/route.log"; json_err "DNS 路由失败，查看日志"; return 1; fi
+  fi
+  json_ok ""
+}
+
+# ---------- CF API（删 DNS 记录） ----------
+cf_cred() {
+  [ -s "$CERT" ] || return 1
+  J=$(awk '/BEGIN ARGO TUNNEL TOKEN/,/END ARGO TUNNEL TOKEN/' "$CERT" | grep -v -- '-----' | tr -d '\n' | base64 -d 2>/dev/null)
+  echo "$J" | grep -q 'apiToken' || return 1
+  CF_ZONE=$(echo "$J" | sed -E 's/.*"zoneID":"([^"]+)".*/\1/')
+  CF_TOKEN=$(echo "$J" | sed -E 's/.*"apiToken":"([^"]+)".*/\1/')
+  CF_API_IP=$(curl -skS -m 4 -H 'accept: application/dns-json' \
+    "https://223.5.5.5/resolve?name=api.cloudflare.com\&type=A" 2>/dev/null \
+    | grep -o '"data":"[0-9.]*"' | head -1 | cut -d'"' -f4)
+  [ -z "$CF_API_IP" ] && CF_API_IP=104.16.132.229
+}
+
+cf_dns_delete() {
+  host=$1
+  cf_cred || { json_err "证书不含 API Token，无法自动删除 DNS"; return 1; }
+  rid=$(curl -skS -m 12 --resolve "api.cloudflare.com:443:$CF_API_IP" \
+    -H "Authorization: Bearer $CF_TOKEN" \
+    "https://api.cloudflare.com/client/v4/zones/$CF_ZONE/dns_records?name=$host" 2>/dev/null \
+    | grep -o '"id":"[0-9a-f]\{32\}"' | head -1 | cut -d'"' -f4)
+  [ -z "$rid" ] && { json_err "未找到 DNS 记录: $host"; return 1; }
+  resp=$(curl -skS -m 12 -X DELETE --resolve "api.cloudflare.com:443:$CF_API_IP" \
+    -H "Authorization: Bearer $CF_TOKEN" \
+    "https://api.cloudflare.com/client/v4/zones/$CF_ZONE/dns_records/$rid" 2>/dev/null)
+  echo "$resp" | grep -q '"success":true' || { json_err "CF API 删除失败"; return 1; }
+}
+
+do_route_del() {
+  name=$1; host=$2
+  yml="$TUNNEL_DIR/$name.yml"
+  [ -f "$yml" ] || { json_err "隧道不存在: $name"; return 1; }
+  uuid=$(uuid_of "$name"); port=$(port_of "$name"); [ -z "$port" ] && port=5244
+  new=""
+  for h in $(hosts_of "$name"); do
+    [ "$h" = "$host" ] && continue
+    new="$new $h"
+  done
+  write_yml "$name" "$uuid" "$port" $new
+  if cf_dns_delete "$host"; then
+    json_ok ',"dnsDeleted":true'
+  else
+    json_ok ',"dnsDeleted":false,"note":"本地已移除，云端 DNS 删除失败，请到 CF 后台手动删"'
+  fi
+}
+
+# ---------- 设置 ----------
+do_set_mode() {
+  m=$1
+  case "$m" in token|cert|config) ;; *) json_err "未知模式"; return 1;; esac
+  MODE=$m
+  save_env
+  json_ok ""
+}
+
+
+
+do_set_token() { cat > "$DATA_DIR/token.txt"; chmod 600 "$DATA_DIR/token.txt"; json_ok ""; }
+do_set_cert() { cat > "$CERT"; chmod 600 "$CERT"; json_ok ""; }
+do_set_config() { cat > "$DATA_DIR/config.yml"; chmod 600 "$DATA_DIR/config.yml"; json_ok ""; }
+do_set_credentials() {
+  f="$DATA_DIR/$1"
+  case "$1" in *[!A-Za-z0-9_.-]*|"") json_err "文件名不合法"; return 1;; esac
+  cat > "$f"; chmod 600 "$f"; json_ok ""
+}
+do_get_file() {
+  f="$DATA_DIR/$1"
+  case "$1" in token.txt|cert.pem|cloudflared.env|config.yml|*.yml|*.json) ;; *) return 1;; esac
+  [ -f "$f" ] && cat "$f"
+}
+
+do_login_start() {
+  [ -x "$BIN" ] || { json_err "二进制不存在"; return 1; }
+  gen_resolv
+  : > "$RUN_DIR/login.log"
+  cat > "$RUN_DIR/login-run.sh" <<LOGINEOF
+#!/system/bin/sh
+export HOME="$RUN_DIR/home"
+echo \$\$ > "$RUN_DIR/login.pid"
+echo \$\$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null
+exec '$BIN' tunnel --origincert '$CERT' login
+LOGINEOF
+  chmod 700 "$RUN_DIR/login-run.sh"
+  setsid "$RUN_DIR/login-run.sh" > "$RUN_DIR/login.log" 2>&1 < /dev/null &
+  sleep 1
+  json_ok ""
+}
+do_login_url() {
+  url=$(grep -o 'https://[^ ]*' "$RUN_DIR/login.log" 2>/dev/null | head -1)
+  json_ok ",\"url\":\"${url:-}\""
+}
+do_login_status() {
+  if [ ! -s "$CERT" ] && [ -s "$RUN_DIR/home/.cloudflared/cert.pem" ]; then
+    cp -f "$RUN_DIR/home/.cloudflared/cert.pem" "$CERT"
+    chmod 600 "$CERT" 2>/dev/null
+  fi
+  if [ -s "$CERT" ]; then json_ok ',"done":true'; else json_ok ',"done":false'; fi
+}
+do_login_cancel() {
+  if [ -f "$RUN_DIR/login.pid" ]; then
+    p=$(cat "$RUN_DIR/login.pid" 2>/dev/null)
+    kill_group "$p"
+  fi
+  rm -f "$RUN_DIR/login.pid"
+  json_ok ""
+}
+
+do_logs() { n=${1:-200}; [ -f "$LOG_FILE" ] && tail -n "$n" "$LOG_FILE"; }
+
+case "$1" in
+  start) acquire_lock || { json_err "操作进行中，请稍候"; exit 0; }; do_start; release_lock ;;
+  stop) acquire_lock || { json_err "操作进行中，请稍候"; exit 0; }; do_stop; release_lock ;;
+  restart) acquire_lock || { json_err "操作进行中，请稍候"; exit 0; }; do_stop >/dev/null; sleep 3; do_start; release_lock ;;
+  status) do_status ;;
+  logs) shift; do_logs "$@" ;;
+  set-mode) shift; do_set_mode "$@" ;;
+  set-dns) shift; do_set_dns "$@" ;;
+  dns-probe) do_dns_probe ;;
+  dns-refresh) gen_resolv; json_ok "" ;;
+  set-token) do_set_token ;;
+  set-cert) do_set_cert ;;
+  set-config) do_set_config ;;
+  set-credentials) shift; do_set_credentials "$@" ;;
+  get-file) shift; do_get_file "$@" ;;
+  tunnel-list) do_tunnel_list ;;
+  tunnel-create) shift; do_tunnel_create "$@" ;;
+  tunnel-delete) shift; do_tunnel_delete "$@" ;;
+  tunnel-status) do_tunnel_status ;;
+  tunnel-start) shift; start_one "$@" ;;
+  tunnel-stop) shift; stop_one "$@" ;;
+  route-add) shift; do_route_add "$@" ;;
+  route-del) shift; do_route_del "$@" ;;
+  dns-delete) shift; cf_dns_delete "$1" && json_ok ',"dnsDeleted":true' ;;
+  login-start) do_login_start ;;
+  login-url) do_login_url ;;
+  login-status) do_login_status ;;
+  login-cancel) do_login_cancel ;;
+  version) "$BIN" --version 2>&1 ;;
+  *) json_err "unknown command: $1" ;;
+esac

@@ -1,0 +1,81 @@
+# Cloudflare Tunnel (KernelSU / Magisk Module)
+
+English | [中文](README.md)
+
+Run Cloudflare Tunnel on your phone: auto-start on boot, always-on daemon, full management via WebUI.
+
+## Features
+
+- **Three modes**: Token / Account certificate / Local config, switchable in the WebUI
+- **HTTP/2 pinned**: QUIC gets killed by NAT on some networks, causing 1033. DNS options: auto / Ali / Tencent / Google / Cloudflare / custom, with latency probing and automatic fallback
+- **Multi-tunnel**: each tunnel has its own yml + credentials + daemon; create, delete, start, stop and manage hostnames from the WebUI, all tunnels can run simultaneously
+- **Browser login**: launches the system browser from the WebUI to complete Cloudflare login; cert.pem is saved automatically
+- **Dedicated DNS**: the binary has the resolv.conf path `/data/adb/cloudflared/resolv.conf` compiled in; it never touches the system DNS, with automatic probing and fallback
+- **No bind mounts**: the Android cross-compiled binary reads system CA certificates directly; no mount table changes, no root loss
+- **Freezer-proof**: the launcher moves itself out of the app cgroup, so tunnels started from the WebUI keep running after the manager app is backgrounded (fixes 502/1033)
+- **Self-healing**: restarts 5 seconds after exit; the watchdog only trusts metrics `/ready`, so idle tunnels are never killed; 1 MB log rotation
+- **External credentials**: stored in `/data/adb/cloudflared/`, survives module upgrades
+- **DNS cleanup**: deleting a hostname in the WebUI also removes the Cloudflare DNS record via the API
+- **Four architectures**: arm64 / arm / x86_64 / x86
+
+## Install
+
+1. Download the zip for your architecture from [Releases](https://github.com/Alien-Et/cloudflare-tunnel/releases)
+2. Install it in KernelSU / Magisk / APatch
+3. Reboot (or run `sh /data/adb/modules/cloudflare-tunnel/files/ctl.sh start`)
+4. Open the module WebUI and configure
+
+## Modes
+
+### Token (recommended)
+
+Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared, copy the token and paste it into the WebUI.
+
+### Account certificate
+
+Click "Browser login" in the WebUI, or run `cloudflared tunnel login` on a PC and paste the resulting cert.pem. Then create a tunnel in the WebUI (name, port, optional hostname); the config is generated and the CNAME is created automatically. Multiple tunnels can run at the same time, each with its own start/stop and hostname management.
+
+### Local config
+
+Import the credentials json and config.yml and run.
+
+## Network
+
+- **DNS**: auto by default (8 candidates probed in parallel, the two fastest are picked, re-probed and re-selected on restart). Ali / Tencent are recommended in mainland China; Google / Cloudflare are usually unreachable there and will show red in the latency test.
+- **No DoH/DoT forwarding**: cloudflared 2026.12 removed `proxy-dns`; the module does not ship an extra forwarder. DNS is read from the module's own resolv.conf via a Go stdlib patch — the system `/etc` is never touched.
+
+Settings live in `cloudflared.env`; click "Restart" to apply.
+
+## Directories
+
+- Module: `/data/adb/modules/cloudflare-tunnel/`
+- Data: `/data/adb/cloudflared/`
+
+## Binary & Build
+
+cloudflared is cross-compiled against a patched Go standard library:
+
+- `GOOS=android` makes `crypto/x509` read `/system/etc/security/cacerts` (system roots) and `/data/misc/keychain/certs-added` (user roots) automatically
+- `patches/go-resolv-path.patch` rewrites the three `/etc/resolv.conf` references in `net` to `/data/adb/cloudflared/resolv.conf`
+- No mount namespace / bind mount required; root is preserved
+
+Local build:
+
+```bash
+GOROOT=$(go env GOROOT)
+patch -p0 -d "$GOROOT/src/net" < patches/go-resolv-path.patch
+GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o bin/cloudflared-android ./cmd/cloudflared
+```
+
+## CI & Versioning
+
+- **Tag push**: `git push origin v1.0.1` builds 1.0.1 and publishes a Release
+- **Scheduled**: 4 times a day it checks the latest cloudflared release; it only builds when upstream has a new version, bumping the patch number from the latest tag; otherwise it skips
+- **Manual**: `workflow_dispatch` from the Actions page, same patch bump
+- **versionCode**: major×10000 + minor×100 + patch (1.0.1 → 10001)
+- Already-built cloudflared versions are tracked with `cf-<version>` tags (e.g. `cf-2026.12.0`), keeping the `v*` sequence clean
+
+## License
+
+- Module scripts and WebUI: MIT
+- cloudflared binary: Apache-2.0 (from [cloudflare/cloudflared](https://github.com/cloudflare/cloudflared))

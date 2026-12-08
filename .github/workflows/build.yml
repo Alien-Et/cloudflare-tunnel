@@ -1,0 +1,183 @@
+name: Build
+
+on:
+  push:
+    tags: ['v*']
+  schedule:
+    - cron: '0 1,7,13,19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      versioncode: ${{ steps.ver.outputs.versioncode }}
+      cfversion: ${{ steps.ver.outputs.cfversion }}
+      build: ${{ steps.ver.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve versions
+        id: ver
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          CF=$(curl -fsSL https://api.github.com/repos/cloudflare/cloudflared/releases/latest | jq -r .tag_name)
+          echo "cloudflared latest = $CF"
+
+          BUILD=true
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            # 手动打标签：版本号以标签为准；该版本已发布则跳过（避免自动建 tag 后重复构建）
+            V="${GITHUB_REF_NAME#v}"
+            if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "release v$V already exists, skip"
+              BUILD=false
+            fi
+          else
+            # 自动构建：最新模块标签 patch +1，从 1.0.0 起
+            LAST=$(git tag -l 'v[0-9]*' | sort -V | tail -1)
+            if [ -z "$LAST" ]; then
+              V="1.0.0"
+            else
+              V=$(echo "${LAST#v}" | awk -F. '{printf "%d.%d.%d", $1, $2, $3+1}')
+            fi
+            # 定时任务：cloudflared 该版本已编译过（cf-<ver> 标签存在）则跳过
+            if [ "$GITHUB_EVENT_NAME" = "schedule" ] && git rev-parse -q --verify "refs/tags/cf-$CF" >/dev/null; then
+              echo "cloudflared $CF already built, skip"
+              BUILD=false
+            fi
+          fi
+
+          VC=$(echo "$V" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')
+          {
+            echo "version=$V"
+            echo "versioncode=$VC"
+            echo "cfversion=$CF"
+            echo "build=$BUILD"
+          } >> "$GITHUB_OUTPUT"
+          echo "module=$V ($VC), cloudflared=$CF, build=$BUILD"
+
+  package:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            goarch: arm64
+          - arch: arm
+            goarch: arm
+          - arch: x86_64
+            goarch: amd64
+          - arch: x86
+            goarch: "386"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+
+      - name: Clone cloudflared source
+        run: |
+          V="${{ needs.prepare.outputs.cfversion }}"
+          git clone --depth 1 --branch "$V" https://github.com/cloudflare/cloudflared.git "$RUNNER_TEMP/cloudflared"
+
+      - name: Patch Go stdlib for custom resolv.conf path
+        run: |
+          GOROOT=$(go env GOROOT)
+          echo "GOROOT=$GOROOT"
+          patch -p0 -d "$GOROOT/src/net" < "$GITHUB_WORKSPACE/patches/go-resolv-path.patch"
+          grep -n 'data/adb/cloudflared/resolv.conf' "$GOROOT/src/net/dnsclient_unix.go"
+
+      - name: Cross compile cloudflared for Android
+        env:
+          GOOS: android
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          GOPROXY: https://goproxy.cn,direct
+        run: |
+          cd "$RUNNER_TEMP/cloudflared"
+          go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/cloudflared-android" ./cmd/cloudflared
+          file "$RUNNER_TEMP/cloudflared-android"
+          ls -lh "$RUNNER_TEMP/cloudflared-android"
+
+      - name: Package module
+        run: |
+          V="${{ needs.prepare.outputs.version }}"
+          VC="${{ needs.prepare.outputs.versioncode }}"
+          CF="${{ needs.prepare.outputs.cfversion }}"
+          A="${{ matrix.arch }}"
+          STAGE="$RUNNER_TEMP/stage"
+          mkdir -p "$STAGE"
+          cp -r module.prop customize.sh service.sh uninstall.sh files webroot "$STAGE/"
+          mkdir -p "$STAGE/bin"
+          cp "$RUNNER_TEMP/cloudflared-android" "$STAGE/bin/cloudflared-android"
+          chmod 755 "$STAGE/bin/cloudflared-android" "$STAGE/files/ctl.sh" "$STAGE/service.sh" "$STAGE/uninstall.sh" "$STAGE/customize.sh"
+          echo "$A" > "$STAGE/bin/.arch"
+          echo "${CF#v}" > "$STAGE/bin/.cfver"
+          sed -i "s|^version=.*|version=v${V}|" "$STAGE/module.prop"
+          sed -i "s|^versionCode=.*|versionCode=${VC}|" "$STAGE/module.prop"
+          cd "$STAGE"
+          zip -r "$RUNNER_TEMP/cloudflare-tunnel-v${V}-${A}.zip" . -x '*.DS_Store'
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: module-${{ matrix.arch }}
+          path: ${{ runner.temp }}/cloudflare-tunnel-*.zip
+
+  release:
+    needs: [prepare, package]
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/artifacts
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          V="${{ needs.prepare.outputs.version }}"
+          CF="${{ needs.prepare.outputs.cfversion }}"
+          if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release v$V already exists, skip"
+            exit 0
+          fi
+          gh release create "v$V" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Cloudflare Tunnel v${V} (cloudflared ${CF#v})" \
+            --notes "模块 v${V}，cloudflared ${CF#v} Android 交叉编译版。
+
+          - 四架构：arm64 / arm / x86_64 / x86
+          - DNS 走 /data/adb/cloudflared/resolv.conf（Go stdlib 补丁）
+          - CA 走系统证书 /system/etc/security/cacerts（GOOS=android 自动）
+          - 无 bind mount，不掉 root
+          - 启动时自动移出应用 cgroup，防止 WebUI 启动后被系统冻结（修复 502/1033）" \
+            ${{ runner.temp }}/artifacts/*.zip
+
+          # 标记该 cloudflared 版本已编译，定时任务据此去重
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse -q --verify "refs/tags/cf-$CF" >/dev/null; then
+            git tag "cf-$CF"
+            git push origin "cf-$CF"
+          fi

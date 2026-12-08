@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>Cloudflare Tunnel</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-tab="overview">
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">CF</div>
+    <div>
+      <h1>Cloudflare Tunnel</h1>
+      <p id="subtitle">读取中…</p>
+    </div>
+  </div>
+  <button id="themeBtn" class="icon-btn" title="切换主题">◐</button>
+</header>
+
+<main>
+
+  <!-- 概览 -->
+  <section data-pane="overview">
+
+    <div class="card status-card">
+      <div class="status-head">
+        <span id="statusDot" class="dot"></span>
+        <div class="status-title">
+          <h2 id="statusText">读取状态…</h2>
+          <p id="statusSub">-</p>
+        </div>
+      </div>
+      <div class="kv">
+        <div><label>模式</label><span id="kvMode">-</span></div>
+        <div><label>版本</label><span id="kvVersion">-</span></div>
+        <div><label>进程</label><span id="kvProcs">-</span></div>
+        <div><label>隧道数</label><span id="kvTunnels">-</span></div>
+      </div>
+      <div class="btn-row">
+        <button id="btnStart" class="primary">启动</button>
+        <button id="btnStop" class="danger" hidden>全部停止</button>
+        <button id="btnRestart" hidden>重启</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>运行模式</h2>
+      <div class="segmented">
+        <button class="seg" data-mode="token">Token</button>
+        <button class="seg" data-mode="cert">账号证书</button>
+        <button class="seg" data-mode="config">本地配置</button>
+      </div>
+
+      <!-- token -->
+      <div class="mode-pane" data-mode-pane="token">
+        <p class="hint">Zero Trust → Networks → Tunnels → 创建隧道，复制安装命令里的 token。Token 模式由 Cloudflare 后台管理域名。</p>
+        <textarea id="tokenInput" rows="4" placeholder="eyJhIjoi..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <div class="btn-row">
+          <button id="btnSaveToken" class="primary">保存 Token</button>
+          <button id="btnShowToken" class="ghost">显示已保存</button>
+        </div>
+      </div>
+
+      <!-- cert -->
+      <div class="mode-pane" data-mode-pane="cert" hidden>
+        <div class="status-line">
+          <span id="certState" class="badge">未授权</span>
+          <span class="hint-inline">cert.pem 统一存放在数据目录</span>
+        </div>
+        <div class="btn-row">
+          <button id="btnLogin" class="primary">浏览器授权</button>
+          <button id="btnLoginStatus" class="ghost">检查授权结果</button>
+          <button id="btnLoginCancel" class="ghost" hidden>取消</button>
+        </div>
+        <div id="loginBox" class="login-box" hidden>
+          <p>浏览器没有自动打开？点这里：</p>
+          <a id="loginUrl" href="#" target="_blank" rel="noopener"></a>
+        </div>
+      </div>
+
+      <!-- config -->
+      <div class="mode-pane" data-mode-pane="config" hidden>
+        <p class="hint">高级模式：直接编辑 config.yml（单隧道）。多隧道请用「账号证书」模式。</p>
+        <h3>config.yml</h3>
+        <textarea id="configInput" rows="9" placeholder="tunnel: xxx&#10;credentials-file: /data/adb/cloudflared/xxx.json&#10;ingress:&#10;  - service: http://127.0.0.1:5244" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <div class="btn-row">
+          <button id="btnSaveConfig" class="primary">保存 config.yml</button>
+          <button id="btnShowConfig" class="ghost">显示已保存</button>
+        </div>
+        <h3>credentials json</h3>
+        <textarea id="credInput" rows="4" placeholder='{"AccountTag":"...","TunnelID":"...","TunnelSecret":"..."}' autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <div class="field-grid">
+          <input id="credName" placeholder="文件名" value="credentials.json" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="cf-cred-name">
+          <button id="btnSaveCred" class="primary">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 网络设置：协议固定 HTTP/2，仅 DNS 可选 -->
+    <div class="card">
+      <div class="card-head">
+        <h2>DNS</h2>
+        <span id="dnsModeBadge" class="badge">-</span>
+      </div>
+      <div class="dns-grid">
+        <button class="seg" data-dns="auto">自动</button>
+        <button class="seg" data-dns="ali">阿里</button>
+        <button class="seg" data-dns="tencent">腾讯</button>
+        <button class="seg" data-dns="google">Google</button>
+        <button class="seg" data-dns="cf">Cloudflare</button>
+        <button class="seg" data-dns="custom">自定义</button>
+      </div>
+      <div id="dnsCustom" class="field-grid" hidden>
+        <input id="dns1Input" placeholder="223.5.5.5" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        <input id="dns2Input" placeholder="119.29.29.29" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      </div>
+      <div class="btn-row">
+        <button id="btnDnsProbe" class="ghost">测速</button>
+        <button id="btnDnsApply" class="primary">应用并重启</button>
+      </div>
+      <div id="dnsProbe" class="probe-box" hidden></div>
+      <h3>当前 resolv.conf</h3>
+      <pre id="dnsPreview" class="log-box small">-</pre>
+      <p class="hint">自动模式会测速挑最快的两个，掉线重启时自动重新探测回退。Google / Cloudflare 在国内可能不可用，测速会标红。</p>
+    </div>
+
+    <!-- 隧道管理 -->
+    <div class="card" id="tunnelsCard">
+      <div class="card-head">
+        <h2>隧道</h2>
+        <div class="btn-row compact">
+          <button id="btnTunnelRefresh" class="ghost">刷新</button>
+        </div>
+      </div>
+      <div id="tunnelList" class="tunnel-list">
+        <p class="empty">读取中…</p>
+      </div>
+
+      <div class="divider"></div>
+
+      <h3>新建隧道</h3>
+      <div class="field-grid">
+        <input id="newName" placeholder="隧道名，如 phone" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="cf-new-name">
+        <input id="newPort" placeholder="5244" value="5244" inputmode="numeric" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="cf-new-port">
+      </div>
+      <input id="newHost" placeholder="域名（可选），如 cf.example.com" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" name="cf-new-host">
+      <div class="btn-row">
+        <button id="btnCreateTunnel" class="primary">创建隧道</button>
+      </div>
+      <p class="hint">创建后自动生成 <code>tunnels/&lt;名字&gt;.yml</code> 和凭据，域名会自动建 CNAME。多隧道可同时运行。</p>
+    </div>
+  </section>
+
+  <!-- 日志 -->
+  <section data-pane="logs" hidden>
+    <div class="card">
+      <div class="card-head">
+        <h2>运行日志</h2>
+        <div class="btn-row compact">
+          <button id="btnLogsRefresh" class="ghost">刷新</button>
+          <button id="btnLogsClear" class="ghost danger">清空</button>
+        </div>
+      </div>
+      <pre id="logFull" class="log-box tall">暂无日志</pre>
+      <p class="hint" id="logMeta">-</p>
+    </div>
+  </section>
+
+  <!-- 更多 -->
+  <section data-pane="more" hidden>
+    <div class="card">
+      <h2>统一文件</h2>
+      <div class="file-list">
+        <div><code>cert.pem</code><span>账号证书</span></div>
+        <div><code>config.yml</code><span>本地配置模式</span></div>
+        <div><code>token.txt</code><span>Token 模式凭据</span></div>
+        <div><code>tunnels/*.yml</code><span>每隧道配置</span></div>
+        <div><code>tunnels/*.json</code><span>每隧道凭据</span></div>
+        <div><code>cloudflared.env</code><span>当前模式</span></div>
+        <div><code>cloudflared.log</code><span>唯一运行日志</span></div>
+      </div>
+      <p class="hint">全部在 <code>/data/adb/cloudflared/</code>，运行时临时文件在 <code>.run/</code>。</p>
+    </div>
+
+    <div class="card">
+      <h2>模块信息</h2>
+      <div class="kv">
+        <div><label>模块目录</label><span id="infoModDir">-</span></div>
+        <div><label>数据目录</label><span>/data/adb/cloudflared</span></div>
+      </div>
+      <div class="btn-row">
+        <button id="btnInfoRefresh" class="ghost">刷新</button>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<nav class="tabbar">
+  <button data-tab="overview" class="active">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg>
+    <span>概览</span>
+  </button>
+  <button data-tab="logs">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+    <span>日志</span>
+  </button>
+  <button data-tab="more">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M4.6 12H2.2M21.8 12h-2.4M6.8 6.8 5.1 5.1M18.9 18.9l-1.7-1.7M17.2 6.8l1.7-1.7M5.1 18.9l1.7-1.7"/></svg>
+    <span>更多</span>
+  </button>
+</nav>
+
+<div id="toast" class="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

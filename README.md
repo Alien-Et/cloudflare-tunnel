@@ -1,0 +1,81 @@
+# Cloudflare Tunnel (KernelSU / Magisk 模块)
+
+[English](README_EN.md) | 中文
+
+把 Cloudflare Tunnel 跑在手机上：开机自启、后台常驻、WebUI 全程管理。
+
+## 特性
+
+- **三种模式**：Token / 账号证书 / 本地配置，WebUI 一键切换
+- **协议固定 HTTP/2**：QUIC 在部分网络下会被 NAT 掐断导致 1033；DNS 可选自动 / 阿里 / 腾讯 / Google / Cloudflare / 自定义，带测速和自动回退
+- **多隧道**：每个隧道独立 yml + 凭据 + 守护进程，WebUI 增删启停、域名增删，可同时运行
+- **浏览器授权**：WebUI 里调起系统浏览器完成 Cloudflare 登录，cert.pem 自动落盘
+- **独立 DNS**：二进制内置 resolv.conf 路径 `/data/adb/cloudflared/resolv.conf`，不跟系统 DNS 走，自动探测回退
+- **无 bind mount**：Android 交叉编译版直接读系统 CA 证书，不改挂载表，不掉 root
+- **防系统冻结**：启动时自动移出应用 cgroup，WebUI 启动后切后台不会被系统冻结（修复 502/1033）
+- **自动守护**：进程退出 5 秒后拉起，看门狗只认 metrics `/ready`，空闲不误杀；日志 1MB 轮转
+- **凭据外置**：`/data/adb/cloudflared/`，升级模块不丢配置
+- **删域名同步删 CF 记录**：WebUI 删除域名时同步调 Cloudflare API 删掉 DNS 记录
+- **四架构**：arm64 / arm / x86_64 / x86
+
+## 安装
+
+1. 从 [Releases](https://github.com/Alien-Et/cloudflare-tunnel/releases) 下载对应架构的 zip
+2. 在 KernelSU / Magisk / APatch 里安装
+3. 重启（或手动执行 `sh /data/adb/modules/cloudflare-tunnel/files/ctl.sh start`）
+4. 打开模块 WebUI 配置
+
+## 三种模式
+
+### Token（推荐）
+
+Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared，复制 token 粘贴到 WebUI。
+
+### 账号证书
+
+WebUI 点「浏览器授权」，或电脑上 `cloudflared tunnel login` 后把 cert.pem 粘贴进来。授权后在 WebUI 里新建隧道（填名字、端口、可选域名），自动生成配置并建 CNAME；一个账号可建多个隧道同时运行，每个隧道卡片可单独启停、加/删域名。
+
+### 本地配置
+
+导入 credentials json 和 config.yml，直接运行。
+
+## 网络设置
+
+- **DNS**：默认自动（8 个候选并行测速，挑最快的两个，掉线重启时自动重新探测回退）。国内建议阿里/腾讯；Google/Cloudflare 在国内多数网络不可用，测速会标红。
+- **不做 DoH/DoT 转发**：cloudflared 2026.12 已移除 `proxy-dns`，模块不引入额外转发器；DNS 通过 Go 标准库补丁直接读模块自己的 resolv.conf，不碰系统 `/etc`。
+
+设置保存在 `cloudflared.env`，改完点「重启」生效。
+
+## 目录
+
+- 模块目录：`/data/adb/modules/cloudflare-tunnel/`
+- 数据目录：`/data/adb/cloudflared/`
+
+## 二进制与构建
+
+用打过补丁的 Go 标准库交叉编译 cloudflared：
+
+- `GOOS=android`，`crypto/x509` 自动读 `/system/etc/security/cacerts`（系统根证书）和 `/data/misc/keychain/certs-added`（用户证书）
+- `patches/go-resolv-path.patch` 把 `net` 包的三处 `/etc/resolv.conf` 改成 `/data/adb/cloudflared/resolv.conf`
+- 不需要 mount namespace / bind mount，不掉 root
+
+本地构建：
+
+```bash
+GOROOT=$(go env GOROOT)
+patch -p0 -d "$GOROOT/src/net" < patches/go-resolv-path.patch
+GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o bin/cloudflared-android ./cmd/cloudflared
+```
+
+## CI 与版本
+
+- **打标签触发**：`git push origin v1.0.1` → 构建 1.0.1 并发布 Release
+- **定时构建**：每天 4 次检查 cloudflared 官方最新版本；有新版本才构建，版本号取最新标签 patch +1；无新版本则跳过
+- **手动触发**：Actions 页面 `workflow_dispatch`，同样 patch +1
+- **versionCode**：主版本×10000 + 次版本×100 + 修订号（1.0.1 → 10001）
+- cloudflared 已编译版本用 `cf-<版本>` 标签去重（如 `cf-2026.12.0`），不占用 `v*` 序列
+
+## 许可
+
+- 模块脚本与 WebUI：MIT
+- cloudflared 二进制：Apache-2.0（来自 [cloudflare/cloudflared](https://github.com/cloudflare/cloudflared)）
