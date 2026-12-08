@@ -6,4 +6,4 @@ author=Alien-Et
 description=Cloudflare Tunnel 客户端（cloudflared），Token / 账号证书 / 本地配置三种模式，WebUI 全程管理，开机自启。
 webui=1
 webuiIcon=webroot/icon.png
-updateJson=https://raw.githubusercontent.com/Alien-Et/cloudflare-tunnel/main/update.json
+updateJson=https://github.com/Alien-Et/cloudflare-tunnel/releases/latest/download/update.json

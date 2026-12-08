@@ -169,17 +169,57 @@ jobs:
             echo "release v$V already exists, skip"
             exit 0
           fi
+
+          # 更新日志：上一个版本标签到当前版本的提交标题
+          PREV=$(git tag -l 'v[0-9]*' | sort -V | grep -v "^v${V}$" | tail -1)
+          if [ -n "$PREV" ]; then RANGE="$PREV..HEAD"; else RANGE="HEAD"; fi
+          echo "changelog range: $RANGE"
+
+          ZH=""; EN=""
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            case "$line" in Merge*) continue ;; esac
+            case "$line" in chore:*) continue ;; esac
+            # 提交标题支持 "中文 / English" 格式，自动拆分双语
+            if printf '%s' "$line" | grep -q ' / '; then
+              zh=$(printf '%s' "$line" | sed 's| / .*||')
+              en=$(printf '%s' "$line" | sed 's|.* / ||')
+            else
+              zh="$line"; en="$line"
+            fi
+            ZH="${ZH}- ${zh}"$'\n'
+            EN="${EN}- ${en}"$'\n'
+          done <<< "$(git log --pretty=format:'%s' $RANGE)"
+
+          cat > notes.md <<EOF
+          ## 更新内容
+
+          ${ZH}
+          ## Changes
+
+          ${EN}
+          ---
+
+          - 模块版本 / Module: v${V} (${VC})
+          - cloudflared: ${CF#v}
+          - 架构 / Architectures: arm64 / arm / x86_64 / x86
+          - 安装 / Install: 下载对应架构 zip，在 KernelSU / Magisk / APatch 安装
+          EOF
+
+          cat > update.json <<EOF
+          {
+            "version": "v${V}",
+            "versionCode": ${VC},
+            "zipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}/cloudflare-tunnel-v${V}-arm64.zip",
+            "changelog": "https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${V}"
+          }
+          EOF
+
           gh release create "v$V" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Cloudflare Tunnel v${V} (cloudflared ${CF#v})" \
-            --notes "模块 v${V}，cloudflared ${CF#v} Android 交叉编译版。
-
-          - 四架构：arm64 / arm / x86_64 / x86
-          - DNS 走 /data/adb/cloudflared/resolv.conf（Go stdlib 补丁）
-          - CA 走系统证书 /system/etc/security/cacerts（GOOS=android 自动）
-          - 无 bind mount，不掉 root
-          - 启动时自动移出应用 cgroup，防止 WebUI 启动后被系统冻结（修复 502/1033）" \
-            ${{ runner.temp }}/artifacts/*.zip
+            --notes-file notes.md \
+            ${{ runner.temp }}/artifacts/*.zip update.json
 
           # 标记该 cloudflared 版本已编译，定时任务据此去重
           git config user.name "github-actions[bot]"
@@ -189,21 +229,13 @@ jobs:
             git push origin "cf-$CF"
           fi
 
-          # 同步版本到仓库的 module.prop 与 update.json（模块管理器据此检查更新）
+          # 仓库 module.prop 同步到当前版本（update.json 走 release asset，不再提交）
           sed -i "s|^version=.*|version=v${V}|" module.prop
           sed -i "s|^versionCode=.*|versionCode=${VC}|" module.prop
-          cat > update.json <<JSON
-          {
-            "version": "v${V}",
-            "versionCode": ${VC},
-            "zipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}/cloudflare-tunnel-v${V}-arm64.zip",
-            "changelog": "https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${V}"
-          }
-          JSON
-          git add module.prop update.json
+          git add module.prop
           if git diff --cached --quiet; then
-            echo "module.prop/update.json already up to date"
+            echo "module.prop already up to date"
           else
-            git commit -m "chore: 同步版本 v${V}（cloudflared ${CF#v}）"
+            git commit -m "chore: 同步版本 v${V} / sync version v${V}"
             git push origin HEAD:main || echo "WARN: push to main failed (tag not on main HEAD?)"
           fi
