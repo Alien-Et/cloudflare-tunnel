@@ -218,20 +218,28 @@ body[data-theme="light"] .tunnel.running{background:rgba(26,127,55,.07)}
 .dot.small.off{box-shadow:0 0 0 3.5px rgba(248,81,73,.13)}
 .tunnel-title{flex:1;min-width:0;padding-right:2px}
 .tunnel-title h4{margin:0;font-size:14px;font-weight:700;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* UUID 行：完整显示，右侧固定复制按钮 */
-.uuid-row{display:flex;align-items:center;gap:8px;margin-top:7px}
-.uuid{
-  flex:1 1 auto;min-width:0;
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
-  font-size:10.5px;line-height:1.45;color:var(--muted);
-  background:rgba(0,0,0,.25);border:1px solid var(--card-border);
-  padding:4px 8px;border-radius:8px;
-  word-break:break-all;white-space:normal;
+/* 详情折叠：默认收起，点开显示 UUID / 目标 / 配置 / PID */
+.acc-tgl{
+  width:100%;height:32px;margin-top:9px;
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 11px;font-size:11.5px;font-weight:600;border-radius:10px;
+  background:rgba(0,0,0,.16);border:1px dashed var(--card-border);
+  color:var(--muted);min-width:0;
 }
-body[data-theme="light"] .uuid{background:rgba(0,0,0,.05)}
-.mini{height:28px;width:34px;min-width:34px;padding:0;font-size:13px;border-radius:8px;flex:0 0 auto}
-.meta-row{display:flex;gap:14px;flex-wrap:wrap;margin-top:7px;font-size:11px;color:var(--muted)}
-.meta-row b{color:var(--text);font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+body[data-theme="light"] .acc-tgl{background:rgba(0,0,0,.03)}
+.acc-tgl .arw{transition:transform .2s;font-size:10px;line-height:1}
+.tunnel.open .acc-tgl .arw{transform:rotate(180deg)}
+.panel{display:none;margin-top:9px;padding-top:9px;border-top:1px dashed var(--card-border)}
+.tunnel.open .panel{display:block}
+.drow{display:flex;align-items:flex-start;gap:8px;padding:5px 0}
+.drow .k{flex:0 0 34px;font-size:10.5px;color:var(--muted);padding-top:2px;letter-spacing:.3px}
+.drow .v{
+  flex:1;min-width:0;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  font-size:11px;line-height:1.5;color:var(--text);
+  word-break:break-all;
+}
+.drow .cp{flex:0 0 auto;color:var(--accent2);font-size:12px;padding:2px 4px;cursor:pointer;line-height:1}
 .tunnel-head button{padding:7px 13px;font-size:12px;border-radius:11px;flex:0 0 auto;min-width:62px;min-height:32px;text-align:center}
 .tunnel-head button.armed{background:rgba(248,81,73,.16);border-color:rgba(248,81,73,.5);color:var(--err)}
 

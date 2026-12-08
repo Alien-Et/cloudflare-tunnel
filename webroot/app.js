@@ -205,6 +205,7 @@
 
   /* ---------- 隧道列表 ---------- */
   var tunnelsBusy = false;
+  var expandedTunnels = {};   // 隧道名 -> 1，记住哪些卡片是展开的，轮询重绘后保持
   var lastTunnelSig = '';
 
   function renderTunnels(list) {
@@ -222,7 +223,8 @@
 
   function tunnelCard(t) {
     var el = document.createElement('div');
-    el.className = 'tunnel' + (t.running ? ' running' : '');
+    var opened = !!expandedTunnels[t.name];
+    el.className = 'tunnel' + (t.running ? ' running' : '') + (opened ? ' open' : '');
 
     var head = document.createElement('div');
     head.className = 'tunnel-head';
@@ -267,32 +269,6 @@
     head.appendChild(del);
 
     el.appendChild(head);
-
-    // UUID 独占一行：允许换行显示完整 36 位，右侧固定复制按钮
-    var uuid = (t.uuid || '').trim();
-    var urow = document.createElement('div');
-    urow.className = 'uuid-row';
-    var ucode = document.createElement('span');
-    ucode.className = 'uuid';
-    ucode.textContent = uuid || '无 UUID';
-    if (uuid) ucode.title = '点击复制完整 UUID';
-    urow.appendChild(ucode);
-    if (uuid) {
-      var ubtn = document.createElement('button');
-      ubtn.className = 'ghost mini';
-      ubtn.title = '复制 UUID';
-      ubtn.textContent = '⧉';
-      ubtn.addEventListener('click', function () { copyText(uuid); });
-      urow.appendChild(ubtn);
-      ucode.addEventListener('click', function () { copyText(uuid); });
-    }
-    el.appendChild(urow);
-
-    var meta = document.createElement('div');
-    meta.className = 'meta-row';
-    meta.innerHTML = '<span>目标 <b>' + esc(t.target || '-') + '</b></span>' +
-                     (t.pid ? '<span>PID <b>' + esc(t.pid) + '</b></span>' : '');
-    el.appendChild(meta);
 
     var chips = document.createElement('div');
     chips.className = 'chips';
@@ -342,6 +318,48 @@
       row.hidden = !row.hidden;
       if (!row.hidden) { try { inp.focus(); } catch (e) {} }
     });
+
+    // 详情折叠：默认收起，展开后显示 UUID / 目标 / 配置 / PID
+    var tgl = document.createElement('button');
+    tgl.className = 'acc-tgl';
+    tgl.innerHTML = '<span>详情</span><span class="arw">▾</span>';
+    tgl.addEventListener('click', function () {
+      var on = el.classList.toggle('open');
+      if (on) expandedTunnels[t.name] = 1; else delete expandedTunnels[t.name];
+    });
+    el.appendChild(tgl);
+
+    var panel = document.createElement('div');
+    panel.className = 'panel';
+    var uuid = (t.uuid || '').trim();
+
+    function kv(k, v, copyable) {
+      var rowEl = document.createElement('div');
+      rowEl.className = 'drow';
+      var kk = document.createElement('span');
+      kk.className = 'k';
+      kk.textContent = k;
+      var vv = document.createElement('span');
+      vv.className = 'v';
+      vv.textContent = v;
+      rowEl.appendChild(kk);
+      rowEl.appendChild(vv);
+      if (copyable && v && v !== '-') {
+        var cp = document.createElement('span');
+        cp.className = 'cp';
+        cp.textContent = '⧉';
+        cp.title = '复制';
+        cp.addEventListener('click', function () { copyText(v); });
+        rowEl.appendChild(cp);
+      }
+      return rowEl;
+    }
+
+    panel.appendChild(kv('UUID', uuid || '无 UUID', !!uuid));
+    panel.appendChild(kv('目标', t.target || '-', true));
+    panel.appendChild(kv('配置', 'tunnels/' + t.name + '.yml', true));
+    if (t.pid) panel.appendChild(kv('PID', String(t.pid), false));
+    el.appendChild(panel);
 
     return el;
   }
@@ -517,6 +535,7 @@
       toast((j && j.msg) || '删除失败', true);
     }
     lastTunnelSig = '';
+    delete expandedTunnels[name];
     await refreshAll();
   }
 
