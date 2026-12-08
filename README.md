@@ -1,6 +1,6 @@
 # Cloudflare Tunnel (KernelSU / Magisk 模块)
 
-[English](README_EN.md) | 中文
+中文 | [English](README_EN.md)
 
 把 Cloudflare Tunnel 跑在手机上：开机自启、后台常驻、WebUI 全程管理。
 
