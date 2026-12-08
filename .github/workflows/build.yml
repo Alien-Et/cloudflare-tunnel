@@ -206,12 +206,13 @@ jobs:
           - 安装 / Install: 下载对应架构 zip，在 KernelSU / Magisk / APatch 安装
           EOF
 
+          cp notes.md CHANGELOG.md
           cat > update.json <<EOF
           {
             "version": "v${V}",
             "versionCode": ${VC},
             "zipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}/cloudflare-tunnel-v${V}-arm64.zip",
-            "changelog": "https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${V}"
+            "changelog": "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/CHANGELOG.md"
           }
           EOF
 
@@ -219,7 +220,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "Cloudflare Tunnel v${V} (cloudflared ${CF#v})" \
             --notes-file notes.md \
-            ${{ runner.temp }}/artifacts/*.zip update.json
+            ${{ runner.temp }}/artifacts/*.zip update.json CHANGELOG.md
 
           # 标记该 cloudflared 版本已编译，定时任务据此去重
           git config user.name "github-actions[bot]"
