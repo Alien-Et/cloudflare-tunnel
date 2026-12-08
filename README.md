@@ -85,6 +85,7 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o b
 - **手动触发**：Actions 页面 `workflow_dispatch`，同样 patch +1
 - **versionCode**：主版本×10000 + 次版本×100 + 修订号（1.0.1 → 10001）
 - cloudflared 已编译版本用 `cf-<版本>` 标签去重（如 `cf-2026.12.0`），不占用 `v*` 序列
+- **按架构更新**：Release 里每个架构各有一份 `update-<架构>.json`，包内 `module.prop` 的 `updateJson` 指向自己那份，arm / x86 设备不会下到 arm64 包；另保留一份 `update.json` 指向 arm64，兼容早期已安装的版本
 
 ## 许可
 

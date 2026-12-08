@@ -134,6 +134,18 @@ jobs:
           echo "${CF#v}" > "$STAGE/bin/.cfver"
           sed -i "s|^version=.*|version=v${V}|" "$STAGE/module.prop"
           sed -i "s|^versionCode=.*|versionCode=${VC}|" "$STAGE/module.prop"
+          # 每架构一个 update.json：模块管理器按 module.prop 里的 updateJson 拉取，
+          # 指向本架构的 json，避免四架构共用一个导致 arm 机器下到 arm64 包。
+          sed -i "s|^updateJson=.*|updateJson=https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/update-${A}.json|" "$STAGE/module.prop"
+          cat > "$STAGE/update-${A}.json" <<JSON
+          {
+            "version": "v${V}",
+            "versionCode": ${VC},
+            "zipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}/cloudflare-tunnel-v${V}-${A}.zip",
+            "changelog": "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/CHANGELOG.md"
+          }
+          JSON
+          grep -E '^updateJson' "$STAGE/module.prop"
           cd "$STAGE"
           zip -r "$RUNNER_TEMP/cloudflare-tunnel-v${V}-${A}.zip" . -x '*.DS_Store'
 
@@ -207,20 +219,27 @@ jobs:
           EOF
 
           cp notes.md CHANGELOG.md
-          cat > update.json <<EOF
+
+          # 每架构一个 update.json，各自指向自己的 zip
+          for A in arm64 arm x86_64 x86; do
+            cat > "update-${A}.json" <<EOF
           {
             "version": "v${V}",
             "versionCode": ${VC},
-            "zipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}/cloudflare-tunnel-v${V}-arm64.zip",
+            "zipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}/cloudflare-tunnel-v${V}-${A}.zip",
             "changelog": "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/CHANGELOG.md"
           }
           EOF
+          done
+          # 兼容已装老版本（其 module.prop 指向 update.json）
+          cp update-arm64.json update.json
+          ls -1 update*.json
 
           gh release create "v$V" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Cloudflare Tunnel v${V} (cloudflared ${CF#v})" \
             --notes-file notes.md \
-            ${{ runner.temp }}/artifacts/*.zip update.json CHANGELOG.md
+            ${{ runner.temp }}/artifacts/*.zip update-*.json update.json CHANGELOG.md
 
           # 标记该 cloudflared 版本已编译，定时任务据此去重
           git config user.name "github-actions[bot]"

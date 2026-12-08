@@ -85,6 +85,7 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o b
 - **Manual**: `workflow_dispatch` from the Actions page, same patch bump
 - **versionCode**: major×10000 + minor×100 + patch (1.0.1 → 10001)
 - Already-built cloudflared versions are tracked with `cf-<version>` tags (e.g. `cf-2026.12.0`), keeping the `v*` sequence clean
+- **Per-architecture updates**: each release ships `update-<arch>.json` per architecture, and the `updateJson` in the packaged `module.prop` points at its own copy, so arm / x86 devices never download the arm64 package; a plain `update.json` pointing at arm64 is kept for older installs
 
 ## License
 
