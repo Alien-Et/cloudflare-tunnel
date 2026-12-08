@@ -218,11 +218,20 @@ body[data-theme="light"] .tunnel.running{background:rgba(26,127,55,.07)}
 .dot.small.off{box-shadow:0 0 0 3.5px rgba(248,81,73,.13)}
 .tunnel-title{flex:1;min-width:0;padding-right:2px}
 .tunnel-title h4{margin:0;font-size:14px;font-weight:700;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tunnel-sub{
-  margin:5px 0 0;font-size:11px;color:var(--muted);
+/* UUID 行：完整显示，右侧固定复制按钮 */
+.uuid-row{display:flex;align-items:center;gap:8px;margin-top:7px}
+.uuid{
+  flex:1 1 auto;min-width:0;
   font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  font-size:10.5px;line-height:1.45;color:var(--muted);
+  background:rgba(0,0,0,.25);border:1px solid var(--card-border);
+  padding:4px 8px;border-radius:8px;
+  word-break:break-all;white-space:normal;
 }
+body[data-theme="light"] .uuid{background:rgba(0,0,0,.05)}
+.mini{height:28px;width:34px;min-width:34px;padding:0;font-size:13px;border-radius:8px;flex:0 0 auto}
+.meta-row{display:flex;gap:14px;flex-wrap:wrap;margin-top:7px;font-size:11px;color:var(--muted)}
+.meta-row b{color:var(--text);font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .tunnel-head button{padding:7px 13px;font-size:12px;border-radius:11px;flex:0 0 auto;min-width:62px;min-height:32px;text-align:center}
 .tunnel-head button.armed{background:rgba(248,81,73,.16);border-color:rgba(248,81,73,.5);color:var(--err)}
 
@@ -313,3 +322,32 @@ body[data-theme="light"] .scan-item{background:rgba(0,0,0,.03)}
 .scan-item.port b{font-size:12px;font-weight:700;color:var(--accent2)}
 .scan-item.port i{font-size:10px;font-style:normal;color:var(--muted);font-family:-apple-system,sans-serif}
 .scan-item.port.active b,.scan-item.port:active b{color:#fff}
+
+/* ---------- 云端对账 ---------- */
+.recon-summary{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.recon-list{display:flex;flex-direction:column;gap:9px}
+.recon-list .empty{font-size:12px;color:var(--muted);text-align:center;padding:16px 0;margin:0}
+.recon-row{
+  display:flex;align-items:flex-start;gap:10px;padding:12px;border-radius:14px;
+  background:rgba(0,0,0,.16);border:1px solid var(--card-border);
+}
+body[data-theme="light"] .recon-row{background:rgba(0,0,0,.03)}
+.recon-row.ok-row{border-color:rgba(63,185,80,.26);background:rgba(63,185,80,.06)}
+.recon-row.orphan{border-color:rgba(210,153,34,.42);background:rgba(210,153,34,.09)}
+.recon-row.dead{border-color:rgba(139,148,158,.30);background:rgba(139,148,158,.07)}
+.recon-icon{
+  width:22px;height:22px;border-radius:7px;display:grid;place-items:center;
+  font-size:12px;font-weight:800;flex:0 0 auto;margin-top:1px;
+}
+.recon-icon.ok{background:rgba(63,185,80,.18);color:var(--ok)}
+.recon-icon.orphan{background:rgba(210,153,34,.22);color:#d29922}
+.recon-icon.dead{background:rgba(139,148,158,.22);color:var(--muted)}
+.recon-body{flex:1;min-width:0}
+.recon-name{font-size:13px;font-weight:700;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.recon-sub{
+  font-size:11px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  margin-top:3px;word-break:break-all;
+}
+.recon-act{flex:0 0 auto;align-self:center}
+.recon-act button{height:34px;min-width:34px;padding:0 12px;font-size:11px;border-radius:10px}
+.recon-act button.icon-only{width:34px;padding:0;font-size:13px}

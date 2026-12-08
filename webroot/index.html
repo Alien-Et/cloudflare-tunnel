@@ -128,6 +128,11 @@
       <p class="hint">自动模式会测速挑最快的两个，掉线重启时自动重新探测回退。Google / Cloudflare 在国内可能不可用，测速会标红。</p>
     </div>
 
+  </section>
+
+  <!-- 隧道 -->
+  <section data-pane="tunnels" hidden>
+
     <!-- 隧道管理 -->
     <div class="card" id="tunnelsCard">
       <div class="card-head">
@@ -165,6 +170,24 @@
         <div id="scanHosts" class="scan-list"></div>
         <div id="scanPorts" class="scan-list"></div>
       </div>
+    </div>
+
+    <!-- 云端对账 -->
+    <div class="card">
+      <div class="card-head">
+        <h2>Cloudflare 云端</h2>
+        <div class="btn-row compact">
+          <button id="btnRecon" class="ghost">同步</button>
+        </div>
+      </div>
+      <div id="reconSummary" class="recon-summary"></div>
+      <div id="reconList" class="recon-list">
+        <p class="empty">点「同步」读取云端隧道</p>
+      </div>
+      <p class="hint">
+        <b>云端孤儿</b>：Cloudflare 上有、本地已删，会占用隧道名导致无法重建。<br>
+        <b>本地死记录</b>：本地有配置、云端已不存在，隧道无法启动。
+      </p>
     </div>
   </section>
 
@@ -217,6 +240,10 @@
   <button data-tab="overview" class="active">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg>
     <span>概览</span>
+  </button>
+  <button data-tab="tunnels">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="19" cy="17" r="2.2"/></svg>
+    <span>隧道</span>
   </button>
   <button data-tab="logs">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>

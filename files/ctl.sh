@@ -648,6 +648,93 @@ do_status() {
     "$running" "$MODE" "$ver" "$total" "$has_cert" "$has_token" "$tcount" "$PROTO" "$DNS_MODE" "$conns"
 }
 
+# 解析 cloudflared tunnel list --output json，输出 name<TAB>uuid<TAB>连接数<TAB>创建时间
+parse_cloud_tunnels() {
+  awk '
+    function flush() {
+      if (name != "") printf "%s\t%s\t%d\t%s\n", name, id, conns, created
+      name=""; id=""; created=""; conns=0; inconn=0
+    }
+    /^    "id": / && !inconn {
+      v=$0; sub(/^    "id": "/,"",v); sub(/",?$/,"",v); id=v
+    }
+    /^    "name": / && !inconn {
+      v=$0; sub(/^    "name": "/,"",v); sub(/",?$/,"",v); name=v
+    }
+    /^    "created_at": / && !inconn {
+      v=$0; sub(/^    "created_at": "/,"",v); sub(/",?$/,"",v); created=v
+    }
+    /^    "connections": \[/ { inconn=1; next }
+    inconn == 1 && /"colo_name"/ { conns++ }
+    inconn == 1 && /^    \]/ { inconn=0 }
+    /^  \},?$/ { flush() }
+    END { flush() }
+  '
+}
+
+# 本地 + 云端对账：输出每条隧道的状态
+#   ok       本地有、云端有，uuid 一致
+#   mismatch 名字相同但 uuid 不同（本地配置指向了另一条隧道）
+#   orphan   云端有、本地没有（占用隧道名，导致无法重建）
+#   dead     本地有、云端没有（隧道起不来）
+do_tunnel_recon() {
+  [ -s "$CERT" ] || { json_err "缺少 cert.pem，请先完成账号授权"; return 1; }
+  gen_resolv
+  raw=$("$BIN" tunnel --origincert "$CERT" list --output json 2>&1)
+  case "$raw" in
+    \[*) ;;
+    *) json_err "读取云端隧道失败：$(printf '%s' "$raw" | tr -d '\r' | head -1)"; return 1 ;;
+  esac
+
+  cf="$RUN_DIR/recon-cloud.$$"; lc="$RUN_DIR/recon-local.$$"
+  printf '%s\n' "$raw" | parse_cloud_tunnels > "$cf"
+  : > "$lc"
+  for f in "$TUNNEL_DIR"/*.yml; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f" .yml)
+    printf '%s\t%s\n' "$n" "$(uuid_of "$n")" >> "$lc"
+  done
+
+  printf '{"ok":true,"items":['
+  first=1
+  while IFS='	' read -r cname cuid cconns ccreated; do
+    [ -z "$cname" ] && continue
+    lu=$(awk -F'\t' -v n="$cname" '$1==n{print $2; exit}' "$lc")
+    if [ -z "$lu" ]; then
+      st=orphan
+    elif [ "$lu" = "$cuid" ]; then
+      st=ok
+    else
+      st=mismatch
+    fi
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '{"name":"%s","uuid":"%s","conns":%d,"created":"%s","status":"%s"}' \
+      "$cname" "$cuid" "$cconns" "$ccreated" "$st"
+  done < "$cf"
+
+  while IFS='	' read -r lname luuid; do
+    [ -z "$lname" ] && continue
+    awk -F'\t' -v n="$lname" '$1==n{f=1} END{exit !f}' "$cf" && continue
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '{"name":"%s","uuid":"%s","conns":0,"created":"","status":"dead"}' "$lname" "$luuid"
+  done < "$lc"
+
+  printf ']}\n'
+  rm -f "$cf" "$lc"
+}
+
+# 只清本地记录，不碰云端（用于 dead 条目）
+do_tunnel_forget() {
+  name=$1
+  [ -z "$name" ] && { json_err "缺少隧道名"; return 1; }
+  stop_one "$name" >/dev/null
+  rm -f "$TUNNEL_DIR/$name.yml" "$TUNNEL_DIR/$name.json" \
+        "$RUN_DIR/run-$name.sh" "$RUN_DIR/$name.pid" "$RUN_DIR/$name.cf.pid"
+  json_ok ""
+}
+
 do_tunnel_status() {
   printf '['; first=1
   for f in "$TUNNEL_DIR"/*.yml; do
@@ -897,6 +984,8 @@ case "$1" in
   scan-lan) do_scan_lan ;;
   scan-port) shift; do_scan_port "$@" ;;
   tunnel-delete) shift; do_tunnel_delete "$@" ;;
+  tunnel-recon) do_tunnel_recon ;;
+  tunnel-forget) shift; do_tunnel_forget "$@" ;;
   tunnel-status) do_tunnel_status ;;
   tunnel-start) shift; start_one "$@" ;;
   tunnel-stop) shift; stop_one "$@" ;;

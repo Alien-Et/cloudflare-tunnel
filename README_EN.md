@@ -16,6 +16,7 @@ Run Cloudflare Tunnel on your phone: auto-start on boot, always-on daemon, full 
 - **Self-healing**: restarts 5 seconds after exit; the watchdog only trusts metrics `/ready`, so idle tunnels are never killed; 1 MB log rotation
 - **External credentials**: stored in `/data/adb/cloudflared/`, survives module upgrades
 - **DNS cleanup**: deleting a hostname in the WebUI also removes the Cloudflare DNS record via the API
+- **Tunnels page + cloud reconciliation**: a dedicated Tunnels tab centralises local tunnels (full copyable UUID, target, PID, hostnames); it can sync Cloudflare's tunnel list and flag **cloud orphans** (on CF but gone locally, which squat the tunnel name) and **dead local records** (local config with no CF tunnel), with one-tap cleanup
 - **LAN reverse proxy**: the target accepts `127.0.0.1:port`, a LAN `IP:port`, or a bare port; the WebUI can scan the local subnet for online hosts and then scan common ports with service names, preferring the root manager's busybox `nc` (2-3x faster than system toybox), or you can type the port by hand
 - **Four architectures**: arm64 / arm / x86_64 / x86
 

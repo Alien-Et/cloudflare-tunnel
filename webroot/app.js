@@ -56,6 +56,31 @@
     });
   }
 
+  /* 复制文本：KSU WebView 里是 file:// 源，navigator.clipboard 不可用，
+     用隐藏 textarea + execCommand('copy') 兜底 */
+  function copyText(text) {
+    var done = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { toast('已复制 UUID'); }, fallback);
+        return;
+      }
+    } catch (e) {}
+    fallback();
+    function fallback() {
+      if (done) return;
+      done = true;
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); toast('已复制 UUID'); }
+      catch (e2) { toast('复制失败，请长按选中', true); }
+      document.body.removeChild(ta);
+    }
+  }
+
   var toastTimer = null;
   function toast(msg, isErr) {
     var t = $('#toast');
@@ -243,12 +268,31 @@
 
     el.appendChild(head);
 
-    // 副标题独占一行：跟按钮挤一行会被压成省略号，目标地址就看不见了
-    var sub = document.createElement('p');
-    sub.className = 'tunnel-sub';
+    // UUID 独占一行：允许换行显示完整 36 位，右侧固定复制按钮
     var uuid = (t.uuid || '').trim();
-    sub.textContent = (uuid ? uuid.slice(0, 8) : '无 UUID') + (t.target ? ' · ' + t.target : '');
-    el.appendChild(sub);
+    var urow = document.createElement('div');
+    urow.className = 'uuid-row';
+    var ucode = document.createElement('span');
+    ucode.className = 'uuid';
+    ucode.textContent = uuid || '无 UUID';
+    if (uuid) ucode.title = '点击复制完整 UUID';
+    urow.appendChild(ucode);
+    if (uuid) {
+      var ubtn = document.createElement('button');
+      ubtn.className = 'ghost mini';
+      ubtn.title = '复制 UUID';
+      ubtn.textContent = '⧉';
+      ubtn.addEventListener('click', function () { copyText(uuid); });
+      urow.appendChild(ubtn);
+      ucode.addEventListener('click', function () { copyText(uuid); });
+    }
+    el.appendChild(urow);
+
+    var meta = document.createElement('div');
+    meta.className = 'meta-row';
+    meta.innerHTML = '<span>目标 <b>' + esc(t.target || '-') + '</b></span>' +
+                     (t.pid ? '<span>PID <b>' + esc(t.pid) + '</b></span>' : '');
+    el.appendChild(meta);
 
     var chips = document.createElement('div');
     chips.className = 'chips';
@@ -312,6 +356,137 @@
     } finally {
       tunnelsBusy = false;
     }
+  }
+
+  /* ---------- 云端对账 ---------- */
+  var reconBusy = false;
+  var RECON_LABEL = { ok: '一致', orphan: '云端孤儿', dead: '本地死记录', mismatch: 'UUID 不一致' };
+
+  function renderRecon(items) {
+    var list = $('#reconList');
+    var sum = $('#reconSummary');
+    if (!list) return;
+    if (!Array.isArray(items)) {
+      list.innerHTML = '<p class="empty">读取失败</p>';
+      if (sum) sum.innerHTML = '';
+      return;
+    }
+
+    var count = { ok: 0, orphan: 0, dead: 0, mismatch: 0 };
+    items.forEach(function (it) { if (count[it.status] != null) count[it.status]++; });
+
+    if (sum) {
+      sum.innerHTML = '';
+      [['ok', 'ok'], ['orphan', 'warn'], ['dead', ''], ['mismatch', 'err']].forEach(function (pair) {
+        var k = pair[0];
+        if (!count[k]) return;
+        var b = document.createElement('span');
+        b.className = 'badge' + (pair[1] ? ' ' + pair[1] : '');
+        b.textContent = RECON_LABEL[k] + ' ' + count[k];
+        sum.appendChild(b);
+      });
+    }
+
+    list.innerHTML = '';
+    if (!items.length) { list.innerHTML = '<p class="empty">云端和本地都没有隧道</p>'; return; }
+
+    // 有问题的排前面
+    var order = { orphan: 0, mismatch: 1, dead: 2, ok: 3 };
+    items.slice().sort(function (a, b) { return (order[a.status] || 9) - (order[b.status] || 9); })
+      .forEach(function (it) {
+        var row = document.createElement('div');
+        row.className = 'recon-row ' +
+          (it.status === 'ok' ? 'ok-row' : it.status === 'dead' ? 'dead' : 'orphan');
+
+        var icon = document.createElement('span');
+        icon.className = 'recon-icon ' + (it.status === 'ok' ? 'ok' : it.status === 'dead' ? 'dead' : 'orphan');
+        icon.textContent = it.status === 'ok' ? '✓' : (it.status === 'dead' ? '?' : '!');
+        row.appendChild(icon);
+
+        var body = document.createElement('div');
+        body.className = 'recon-body';
+        var nm = document.createElement('div');
+        nm.className = 'recon-name';
+        nm.appendChild(document.createTextNode(it.name));
+        if (it.status !== 'ok') {
+          var tag = document.createElement('span');
+          tag.className = 'badge' + (it.status === 'dead' ? '' : ' warn');
+          tag.textContent = RECON_LABEL[it.status] || it.status;
+          nm.appendChild(tag);
+        }
+        body.appendChild(nm);
+
+        var sub = document.createElement('div');
+        sub.className = 'recon-sub';
+        var extra = it.status === 'dead' ? ' · 云端已不存在'
+          : it.status === 'orphan' ? ' · 本地无记录'
+          : it.status === 'mismatch' ? ' · 与本地配置不一致'
+          : ' · ' + (it.conns || 0) + ' 连接';
+        sub.textContent = (it.uuid || '无 UUID') + extra;
+        body.appendChild(sub);
+        row.appendChild(body);
+
+        var act = document.createElement('div');
+        act.className = 'recon-act';
+        if (it.status === 'orphan' || it.status === 'mismatch') {
+          var b1 = document.createElement('button');
+          b1.className = 'ghost';
+          b1.style.color = 'var(--warn)';
+          b1.style.borderColor = 'rgba(210,153,34,.45)';
+          b1.textContent = '清理';
+          b1.addEventListener('click', function () { purgeCloud(it.name); });
+          act.appendChild(b1);
+        } else if (it.status === 'dead') {
+          var b2 = document.createElement('button');
+          b2.className = 'ghost';
+          b2.textContent = '清理';
+          b2.addEventListener('click', function () { forgetLocal(it.name); });
+          act.appendChild(b2);
+        } else if (it.uuid) {
+          var b3 = document.createElement('button');
+          b3.className = 'ghost icon-only';
+          b3.title = '复制 UUID';
+          b3.textContent = '⧉';
+          b3.addEventListener('click', function () { copyText(it.uuid); });
+          act.appendChild(b3);
+        }
+        row.appendChild(act);
+        list.appendChild(row);
+      });
+  }
+
+  async function refreshRecon() {
+    if (reconBusy) return;
+    reconBusy = true;
+    var list = $('#reconList');
+    if (list) list.innerHTML = '<p class="empty">读取云端隧道…</p>';
+    try {
+      var r = await exec(CTL + ' tunnel-recon', 60000);
+      var j = parseJson(r.out);
+      renderRecon(j && j.ok ? (j.items || []) : null);
+    } finally {
+      reconBusy = false;
+    }
+  }
+
+  async function purgeCloud(name) {
+    toast('正在删除云端隧道 ' + name + '…');
+    var r = await exec(CTL + ' tunnel-delete ' + name, 90000);
+    var j = parseJson(r.out);
+    if (j && j.ok) toast('已清理云端 ' + name);
+    else toast((j && j.msg) || '清理失败', true);
+    await refreshRecon();
+    await refreshTunnels();
+  }
+
+  async function forgetLocal(name) {
+    toast('正在清理本地记录 ' + name + '…');
+    var r = await exec(CTL + ' tunnel-forget ' + name, 30000);
+    var j = parseJson(r.out);
+    if (j && j.ok) toast('已清理本地 ' + name);
+    else toast((j && j.msg) || '清理失败', true);
+    await refreshRecon();
+    await refreshTunnels();
   }
 
   async function refreshAll() {
@@ -680,6 +855,8 @@
   });
 
   $('#btnInfoRefresh').addEventListener('click', refreshDns);
+  var rb = $('#btnRecon');
+  if (rb) rb.addEventListener('click', refreshRecon);
 
   /* ---------- tab ---------- */
   function switchTab(tab) {
@@ -688,6 +865,7 @@
     $$('[data-pane]').forEach(function (p) { p.hidden = p.dataset.pane !== tab; });
     localStorage.setItem('cf-tab', tab);
     if (tab === 'logs') refreshLogs();
+    if (tab === 'tunnels') { refreshAll(); refreshRecon(); }
     if (tab === 'more' || tab === 'overview') refreshDns();
   }
   $$('.tabbar button').forEach(function (btn) {
@@ -743,10 +921,12 @@
     await refreshAll();
     await loadSaved();
     if (tab === 'logs') refreshLogs();
+    if (tab === 'tunnels') { refreshAll(); refreshRecon(); }
     if (tab === 'more' || tab === 'overview') refreshDns();
 
     setInterval(function () {
-      if (document.body.dataset.tab === 'overview') refreshAll();
+      var t = document.body.dataset.tab;
+      if (t === 'overview' || t === 'tunnels') refreshAll();
     }, 3000);
     setInterval(function () {
       if (document.body.dataset.tab === 'logs') refreshLogs();
