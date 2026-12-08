@@ -360,3 +360,29 @@ body[data-theme="light"] .recon-row{background:rgba(0,0,0,.03)}
 .recon-act{flex:0 0 auto;align-self:center}
 .recon-act button{height:34px;min-width:34px;padding:0 12px;font-size:11px;border-radius:10px}
 .recon-act button.icon-only{width:34px;padding:0;font-size:13px}
+
+/* 概览状态卡：主域名整行 */
+.kv .wide{grid-column:1/-1}
+
+/* 删除确认层（方案 B） */
+.sheet-mask{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:60}
+.sheet{
+  position:fixed;left:0;right:0;bottom:0;z-index:61;max-width:720px;margin:0 auto;
+  background:var(--bg);border-radius:22px 22px 0 0;border-top:1px solid var(--card-border);
+  padding:18px 20px calc(22px + env(safe-area-inset-bottom));
+  box-shadow:0 -12px 40px rgba(0,0,0,.45);
+  animation:sheet-up .18s ease-out;
+}
+@keyframes sheet-up{from{transform:translateY(26px);opacity:.55}to{transform:none;opacity:1}}
+.sheet h3{margin:0 0 4px;font-size:16px}
+.sheet-sub{margin:0 0 12px;font-size:11px;color:var(--muted);font-family:ui-monospace,Menlo,monospace;word-break:break-all}
+.sheet-item{
+  display:flex;gap:9px;align-items:flex-start;padding:9px 0;
+  border-bottom:1px dashed var(--card-border);font-size:12.5px;line-height:1.55;
+}
+.sheet-item:last-of-type{border-bottom:none}
+.sheet-item .si-x{flex:0 0 15px;color:var(--err);font-weight:700}
+.sheet-item code{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--muted);word-break:break-all}
+.tag-err{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;font-size:10px;background:rgba(248,81,73,.16);color:var(--err)}
+.sheet-btns{display:flex;gap:10px;margin-top:16px}
+.sheet-btns button{flex:1;height:42px;font-size:13px;border-radius:12px}

@@ -651,13 +651,14 @@ do_status() {
   [ -z "$ver" ] && ver=unknown
   [ -s "$CERT" ] && has_cert=true || has_cert=false
   [ -s "$DATA_DIR/token.txt" ] && has_token=true || has_token=false
+  zname=$(sed -n '2p' "$DATA_DIR/zone.txt" 2>/dev/null)
   tcount=0
   for f in "$TUNNEL_DIR"/*.yml; do [ -f "$f" ] && tcount=$((tcount + 1)); done
   # 真正连上的连接数（看日志最近的 Registered）
   conns=0
   [ -f "$LOG_FILE" ] && conns=$(tail -n 60 "$LOG_FILE" | grep -c 'Registered tunnel connection')
-  printf '{"ok":true,"running":%s,"mode":"%s","version":"%s","processes":%d,"hasCert":%s,"hasToken":%s,"tunnels":%d,"protocol":"%s","dnsMode":"%s","conns":%d}\n' \
-    "$running" "$MODE" "$ver" "$total" "$has_cert" "$has_token" "$tcount" "$PROTO" "$DNS_MODE" "$conns"
+  printf '{"ok":true,"running":%s,"mode":"%s","version":"%s","processes":%d,"hasCert":%s,"hasToken":%s,"tunnels":%d,"protocol":"%s","dnsMode":"%s","conns":%d,"zone":"%s"}\n' \
+    "$running" "$MODE" "$ver" "$total" "$has_cert" "$has_token" "$tcount" "$PROTO" "$DNS_MODE" "$conns" "$zname"
 }
 
 # 解析 cloudflared tunnel list --output json，输出 name<TAB>uuid<TAB>连接数<TAB>创建时间
@@ -955,6 +956,32 @@ cf_dns_delete_if() {
   return 0
 }
 
+# 读取当前账号的根域名（zone 名）。cert.pem 里只有 zoneID，名字必须问 API；
+# 结果按 zoneID 缓存到 zone.txt，换账号（zoneID 变了）会自动重新取。
+do_zone_info() {
+  [ -s "$CERT" ] || { json_err "缺少 cert.pem，请先完成账号授权"; return 1; }
+  cf_cred || { json_err "证书不含 API Token，无法读取主域名"; return 1; }
+  cache="$DATA_DIR/zone.txt"
+  if [ -f "$cache" ]; then
+    cid=$(sed -n '1p' "$cache" 2>/dev/null)
+    cname=$(sed -n '2p' "$cache" 2>/dev/null)
+    if [ "$cid" = "$CF_ZONE" ] && [ -n "$cname" ]; then
+      printf '{"ok":true,"zone":"%s","zoneId":"%s","cached":true}\n' "$cname" "$CF_ZONE"
+      return 0
+    fi
+  fi
+  gen_resolv
+  resp=$(curl -skS -m 12 -H "Authorization: Bearer $CF_TOKEN" \
+    "https://api.cloudflare.com/client/v4/zones/$CF_ZONE" 2>/dev/null)
+  name=$(printf '%s' "$resp" | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4)
+  if [ -z "$name" ]; then
+    printf '{"ok":true,"zone":"","zoneId":"%s"}\n' "$CF_ZONE"
+    return 0
+  fi
+  printf '%s\n%s\n' "$CF_ZONE" "$name" > "$cache"
+  printf '{"ok":true,"zone":"%s","zoneId":"%s"}\n' "$name" "$CF_ZONE"
+}
+
 do_route_del() {
   name=$1; host=$2
   yml="$TUNNEL_DIR/$name.yml"
@@ -1045,7 +1072,7 @@ LOGINEOF
 }
 # 换账号重新授权：清掉已有证书再走一遍登录
 do_login_relogin() {
-  rm -f "$CERT" "$RUN_DIR/home/.cloudflared/cert.pem"
+  rm -f "$CERT" "$RUN_DIR/home/.cloudflared/cert.pem" "$DATA_DIR/zone.txt"
   do_login_start
 }
 do_login_url() {
@@ -1056,6 +1083,7 @@ do_login_status() {
   if [ ! -s "$CERT" ] && [ -s "$RUN_DIR/home/.cloudflared/cert.pem" ]; then
     cp -f "$RUN_DIR/home/.cloudflared/cert.pem" "$CERT"
     chmod 600 "$CERT" 2>/dev/null
+    rm -f "$DATA_DIR/zone.txt"
   fi
   if [ -s "$CERT" ]; then json_ok ',"done":true'; else json_ok ',"done":false'; fi
 }
@@ -1103,6 +1131,7 @@ case "$1" in
   login-relogin) do_login_relogin ;;
   login-url) do_login_url ;;
   login-status) do_login_status ;;
+  zone-info) do_zone_info ;;
   login-cancel) do_login_cancel ;;
   version) "$BIN" --version 2>&1 ;;
   *) json_err "unknown command: $1" ;;

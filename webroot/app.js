@@ -128,6 +128,12 @@
     $('#kvVersion').textContent = s.version || '-';
     $('#kvProcs').textContent = String(s.processes || 0) + ' (' + (s.conns || 0) + ' 连接)';
     $('#kvTunnels').textContent = String(s.tunnels || 0);
+    var kz = $('#kvZone');
+    if (kz) {
+      if (s.zone) zoneVal = s.zone;
+      kz.textContent = zoneVal || (s.hasCert ? '读取中…' : '-');
+      if (s.hasCert && !zoneVal) ensureZone();
+    }
     var dnsNow = pendingDns || s.dnsMode;
     if (dnsNow) {
       $$('[data-dns]').forEach(function (b) { b.classList.toggle('active', b.dataset.dns === dnsNow); });
@@ -145,6 +151,26 @@
     var rl = $('#btnRelogin');
     if (rl) rl.hidden = !s.hasCert;
     setModeUI(s.mode, false);
+  }
+
+  // 主域名：cert.pem 里只有 zoneID，名字由 ctl.sh 问 CF API 并缓存到 zone.txt。
+  // status 直接带缓存值；缓存缺失时前端只补问一次，结果留在 zoneVal 里，
+  // 避免 3 秒轮询反复打 API。
+  var zoneVal = '', zoneAsked = false, zoneBusy = false;
+  async function ensureZone() {
+    if (zoneAsked || zoneBusy) return;
+    zoneAsked = true;
+    zoneBusy = true;
+    try {
+      var r = await exec(CTL + ' zone-info', 20000);
+      var j = parseJson(r.out);
+      var kz = $('#kvZone');
+      if (j && j.ok) zoneVal = j.zone || ('zone ' + String(j.zoneId || '').slice(0, 8));
+      else zoneVal = (j && j.msg) || '读取失败';
+      if (kz) kz.textContent = zoneVal;
+    } finally {
+      zoneBusy = false;
+    }
   }
 
   async function refreshStatus() {
@@ -251,23 +277,7 @@
     var del = document.createElement('button');
     del.className = 'ghost small danger';
     del.textContent = '删除';
-    var armed = false;
-    var timer = null;
-    del.addEventListener('click', function () {
-      if (!armed) {
-        armed = true;
-        del.textContent = '确认?';
-        del.classList.add('armed');
-        timer = setTimeout(function () {
-          armed = false;
-          del.textContent = '删除';
-          del.classList.remove('armed');
-        }, 3000);
-        return;
-      }
-      clearTimeout(timer);
-      deleteTunnel(t.name);
-    });
+    del.addEventListener('click', function () { openDelSheet(t); });
     head.appendChild(del);
 
     el.appendChild(head);
@@ -525,6 +535,31 @@
     lastTunnelSig = '';
     await refreshAll();
   }
+
+  /* ---------- 删除确认层 ---------- */
+  var delTarget = null;
+  function openDelSheet(t) {
+    delTarget = t;
+    var hosts = (t.hosts || '').trim().split(/\s+/).filter(Boolean);
+    $('#delTitle').textContent = '删除 ' + t.name + '？';
+    $('#delUuid').textContent = 'UUID ' + (t.uuid || '-');
+    $('#delLocal').textContent = 'tunnels/' + t.name + '.yml / .json';
+    $('#delDns').textContent = hosts.length ? hosts.join('、') : '无绑定域名';
+    $('#delMask').hidden = false;
+    $('#delSheet').hidden = false;
+  }
+  function closeDelSheet() {
+    delTarget = null;
+    $('#delMask').hidden = true;
+    $('#delSheet').hidden = true;
+  }
+  $('#delCancel').addEventListener('click', closeDelSheet);
+  $('#delMask').addEventListener('click', closeDelSheet);
+  $('#delOk').addEventListener('click', function () {
+    var t = delTarget;
+    closeDelSheet();
+    if (t) deleteTunnel(t.name);
+  });
 
   async function deleteTunnel(name) {
     toast('删除 ' + name + '…');

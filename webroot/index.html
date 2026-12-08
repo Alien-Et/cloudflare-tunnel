@@ -38,6 +38,7 @@
         <div><label>版本</label><span id="kvVersion">-</span></div>
         <div><label>进程</label><span id="kvProcs">-</span></div>
         <div><label>隧道数</label><span id="kvTunnels">-</span></div>
+        <div class="wide"><label>主域名</label><span id="kvZone">-</span></div>
       </div>
       <div class="btn-row">
         <button id="btnStart" class="primary">启动</button>
@@ -257,6 +258,19 @@
     <span>更多</span>
   </button>
 </nav>
+
+<div id="delMask" class="sheet-mask" hidden></div>
+<div id="delSheet" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="delTitle">
+  <h3 id="delTitle">删除隧道？</h3>
+  <p class="sheet-sub" id="delUuid">-</p>
+  <div class="sheet-item"><span class="si-x">✕</span><span>本地配置 <code id="delLocal">-</code></span></div>
+  <div class="sheet-item"><span class="si-x">✕</span><span>Cloudflare 隧道 <span class="tag-err">不可恢复</span></span></div>
+  <div class="sheet-item"><span class="si-x">✕</span><span>域名 DNS 记录 <code id="delDns">-</code></span></div>
+  <div class="sheet-btns">
+    <button id="delCancel" class="ghost">取消</button>
+    <button id="delOk" class="danger">彻底删除</button>
+  </div>
+</div>
 
 <div id="toast" class="toast" hidden></div>
 <script src="app.js"></script>
