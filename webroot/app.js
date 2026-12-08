@@ -210,11 +210,7 @@
     title.className = 'tunnel-title';
     var h = document.createElement('h4');
     h.textContent = t.name;
-    var sub = document.createElement('p');
-    var uuid = (t.uuid || '').trim();
-    sub.textContent = (uuid ? uuid.slice(0, 8) : '无 UUID') + (t.target ? ' · ' + t.target : '');
     title.appendChild(h);
-    title.appendChild(sub);
     head.appendChild(title);
 
     var btn = document.createElement('button');
@@ -246,6 +242,13 @@
     head.appendChild(del);
 
     el.appendChild(head);
+
+    // 副标题独占一行：跟按钮挤一行会被压成省略号，目标地址就看不见了
+    var sub = document.createElement('p');
+    sub.className = 'tunnel-sub';
+    var uuid = (t.uuid || '').trim();
+    sub.textContent = (uuid ? uuid.slice(0, 8) : '无 UUID') + (t.target ? ' · ' + t.target : '');
+    el.appendChild(sub);
 
     var chips = document.createElement('div');
     chips.className = 'chips';
@@ -616,8 +619,10 @@
   /* ---------- 协议 / DNS ---------- */
   async function refreshDns() {
     var r = await exec('cat ' + DATA_DIR + '/resolv.conf');
-    $('#dnsPreview').textContent = r.out || '（空）';
-    $('#infoModDir').textContent = MOD_DIR;
+    var box = $('#dnsPreview');
+    if (box) box.textContent = (r.out && r.out.trim()) || '（空）';
+    var md = $('#infoModDir');
+    if (md) md.textContent = MOD_DIR;
   }
 
   $$('[data-dns]').forEach(function (btn) {
@@ -678,18 +683,24 @@
     $$('[data-pane]').forEach(function (p) { p.hidden = p.dataset.pane !== tab; });
     localStorage.setItem('cf-tab', tab);
     if (tab === 'logs') refreshLogs();
-    if (tab === 'more') refreshDns();
+    if (tab === 'more' || tab === 'overview') refreshDns();
   }
   $$('.tabbar button').forEach(function (btn) {
     btn.addEventListener('click', function () { switchTab(btn.dataset.tab); });
   });
 
   /* ---------- 主题 ---------- */
+  function applyTheme(t) {
+    document.body.dataset.theme = t;
+    // color-scheme 必须落在 html 上：只写在 body 或 meta 里，
+    // 手机浏览器的夜间模式仍会把整页压暗，看起来白天模式没生效。
+    document.documentElement.style.colorScheme = t === 'light' ? 'light only' : 'dark';
+  }
   var savedTheme = localStorage.getItem('cf-theme') || 'dark';
-  document.body.dataset.theme = savedTheme;
+  applyTheme(savedTheme);
   $('#themeBtn').addEventListener('click', function () {
     var next = document.body.dataset.theme === 'light' ? 'dark' : 'light';
-    document.body.dataset.theme = next;
+    applyTheme(next);
     localStorage.setItem('cf-theme', next);
   });
 
@@ -727,7 +738,7 @@
     await refreshAll();
     await loadSaved();
     if (tab === 'logs') refreshLogs();
-    if (tab === 'more') refreshDns();
+    if (tab === 'more' || tab === 'overview') refreshDns();
 
     setInterval(function () {
       if (document.body.dataset.tab === 'overview') refreshAll();
