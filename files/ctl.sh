@@ -706,9 +706,33 @@ do_tunnel_delete() {
   stop_one "$name" >/dev/null
   if [ -s "$CERT" ]; then
     gen_resolv
-    "$BIN" tunnel --origincert "$CERT" delete "$name" > "$RUN_DIR/delete.log" 2>&1
+    # CF 侧连接释放有延迟，刚杀掉本地进程时 delete 常返回 1022（还有活动连接）。
+    # 重试 3 次；失败就保留本地文件并如实报错，绝不假装删成功——
+    # 否则 CF 上留着同名隧道，下次创建会撞 "tunnel with name already exists"。
+    ok=0
+    i=1
+    while [ $i -le 3 ]; do
+      if "$BIN" tunnel --origincert "$CERT" delete "$name" > "$RUN_DIR/delete.log" 2>&1; then
+        ok=1
+        break
+      fi
+      # 已经没有这条隧道了，按删除成功处理（幂等）
+      if grep -qiE 'not found|does not exist|code: 1003' "$RUN_DIR/delete.log"; then
+        ok=1
+        break
+      fi
+      # 只有「还有活动连接」值得重试，其他错误直接失败
+      grep -q '1022' "$RUN_DIR/delete.log" || break
+      i=$((i + 1))
+      [ $i -le 3 ] && sleep 10
+    done
+    if [ $ok -ne 1 ]; then
+      msg=$(tr -d '\r' < "$RUN_DIR/delete.log" | tail -1 | sed 's/"/\\"/g')
+      json_err "Cloudflare 删除失败：${msg:-未知错误}"
+      return 1
+    fi
   fi
-  rm -f "$TUNNEL_DIR/$name.yml" "$TUNNEL_DIR/$name.json" "$RUN_DIR/run-$name.sh" "$RUN_DIR/$name.pid"
+  rm -f "$TUNNEL_DIR/$name.yml" "$TUNNEL_DIR/$name.json" "$RUN_DIR/run-$name.sh" "$RUN_DIR/$name.pid" "$RUN_DIR/$name.cf.pid"
   json_ok ""
 }
 

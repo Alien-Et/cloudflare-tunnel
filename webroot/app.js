@@ -332,10 +332,15 @@
 
   async function deleteTunnel(name) {
     toast('删除 ' + name + '…');
-    var r = await exec(CTL + ' tunnel-delete ' + name, 40000);
+    // 后端会重试 3 次（CF 连接释放有延迟），最长约 60 秒
+    var r = await exec(CTL + ' tunnel-delete ' + name, 90000);
     var j = parseJson(r.out);
-    if (j && j.ok) toast('已删除 ' + name);
-    else toast((j && j.msg) || '删除失败', true);
+    if (j && j.ok) {
+      toast('已删除 ' + name);
+    } else {
+      // 删除失败时本地文件仍在，卡片不会消失，这里把原因说清楚
+      toast((j && j.msg) || '删除失败', true);
+    }
     lastTunnelSig = '';
     await refreshAll();
   }
