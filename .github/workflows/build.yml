@@ -157,6 +157,7 @@ jobs:
         run: |
           set -e
           V="${{ needs.prepare.outputs.version }}"
+          VC="${{ needs.prepare.outputs.versioncode }}"
           CF="${{ needs.prepare.outputs.cfversion }}"
           if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release v$V already exists, skip"
@@ -180,4 +181,23 @@ jobs:
           if ! git rev-parse -q --verify "refs/tags/cf-$CF" >/dev/null; then
             git tag "cf-$CF"
             git push origin "cf-$CF"
+          fi
+
+          # 同步版本到仓库的 module.prop 与 update.json（模块管理器据此检查更新）
+          sed -i "s|^version=.*|version=v${V}|" module.prop
+          sed -i "s|^versionCode=.*|versionCode=${VC}|" module.prop
+          cat > update.json <<JSON
+          {
+            "version": "v${V}",
+            "versionCode": ${VC},
+            "zipUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}/cloudflare-tunnel-v${V}-arm64.zip",
+            "changelog": "https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${V}"
+          }
+          JSON
+          git add module.prop update.json
+          if git diff --cached --quiet; then
+            echo "module.prop/update.json already up to date"
+          else
+            git commit -m "chore: 同步版本 v${V}（cloudflared ${CF#v}）"
+            git push origin HEAD:main || echo "WARN: push to main failed (tag not on main HEAD?)"
           fi
