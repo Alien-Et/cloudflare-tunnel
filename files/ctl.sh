@@ -20,6 +20,12 @@ chmod 700 "$DATA_DIR" "$RUN_DIR" 2>/dev/null
 # 把自己移回根 cgroup，后续 fork 的守护脚本/cloudflared 全部继承。
 echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null
 
+# 非 arm64 架构用 linux 目标编译（Go 的 android/arm 等强制 cgo），
+# 证书目录用 SSL_CERT_DIR 指过去，与 android 目标的默认路径一致。
+if [ -d /system/etc/security/cacerts ]; then
+  export SSL_CERT_DIR="/system/etc/security/cacerts:/data/misc/keychain/certs-added"
+fi
+
 if [ ! -f "$ENV_FILE" ]; then
   printf 'MODE=token\nCURRENT=\nPROTOCOL=http2\nDNS_MODE=auto\nDNS1=\nDNS2=\n' > "$ENV_FILE"
 fi

@@ -72,14 +72,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Go 只有 android/arm64 支持纯 Go（CGO_ENABLED=0）；
+          # 其余架构用 linux 目标编译，证书目录由 ctl.sh 的 SSL_CERT_DIR 指过去
           - arch: arm64
             goarch: arm64
+            goos: android
           - arch: arm
             goarch: arm
+            goos: linux
           - arch: x86_64
             goarch: amd64
+            goos: linux
           - arch: x86
             goarch: "386"
+            goos: linux
     steps:
       - uses: actions/checkout@v4
 
@@ -102,7 +108,7 @@ jobs:
 
       - name: Cross compile cloudflared for Android
         env:
-          GOOS: android
+          GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
           GOPROXY: https://goproxy.cn,direct
