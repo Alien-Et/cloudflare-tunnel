@@ -16,6 +16,7 @@ Run Cloudflare Tunnel on your phone: auto-start on boot, always-on daemon, full 
 - **Self-healing**: restarts 5 seconds after exit; the watchdog only trusts metrics `/ready`, so idle tunnels are never killed; 1 MB log rotation
 - **External credentials**: stored in `/data/adb/cloudflared/`, survives module upgrades
 - **DNS cleanup**: deleting a hostname in the WebUI also removes the Cloudflare DNS record via the API
+- **LAN reverse proxy**: the target accepts `127.0.0.1:port`, a LAN `IP:port`, or a bare port; the WebUI can scan the local subnet for online hosts and then scan common ports with service names, preferring the root manager's busybox `nc` (2-3x faster than system toybox), or you can type the port by hand
 - **Four architectures**: arm64 / arm / x86_64 / x86
 
 ## Install
@@ -45,6 +46,16 @@ Import the credentials json and config.yml and run.
 - **No DoH/DoT forwarding**: cloudflared 2026.12 removed `proxy-dns`; the module does not ship an extra forwarder. DNS is read from the module's own resolv.conf via a Go stdlib patch — the system `/etc` is never touched.
 
 Settings live in `cloudflared.env`; click "Restart" to apply.
+
+## LAN reverse proxy
+
+The tunnel target defaults to `127.0.0.1:5244` but can point at another device on your LAN:
+
+- Type `192.168.1.10:8080` into the target field, or just a port (meaning `127.0.0.1:port`)
+- Click "Scan": it auto-detects the current Wi-Fi subnet (`192.168.1.x`, `10.0.0.x`, whatever your router uses, and never gets fooled by VPN subnets), then lists online hosts, pick one and scan common ports (about 60, labelled with service names); tap a port to fill it in
+- If the port you need is not listed, type it after `IP:`
+- With no hostname the ingress uses a catch-all rule straight to that target
+- Scanning prefers the busybox `nc -z` shipped with KernelSU / Magisk / APatch and falls back to system toybox
 
 ## Directories
 

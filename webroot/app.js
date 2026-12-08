@@ -212,7 +212,7 @@
     h.textContent = t.name;
     var sub = document.createElement('p');
     var uuid = (t.uuid || '').trim();
-    sub.textContent = (uuid ? uuid.slice(0, 8) : '无 UUID') + (t.port ? ' · :' + t.port : '');
+    sub.textContent = (uuid ? uuid.slice(0, 8) : '无 UUID') + (t.target ? ' · ' + t.target : '');
     title.appendChild(h);
     title.appendChild(sub);
     head.appendChild(title);
@@ -373,16 +373,105 @@
     toast('已刷新');
   });
 
+  /* ---------- 局域网扫描 ---------- */
+  var scanBusy = false;
+  function showScanPanel() { $('#scanPanel').hidden = false; }
+  function hideScanPanel() { $('#scanPanel').hidden = true; }
+
+  $('#btnScanClose').addEventListener('click', hideScanPanel);
+
+  function renderHosts(hosts) {
+    var box = $('#scanHosts');
+    box.innerHTML = '';
+    if (!hosts.length) { box.innerHTML = '<p class="empty">未发现在线设备</p>'; return; }
+    hosts.forEach(function (ip) {
+      var b = document.createElement('button');
+      b.className = 'scan-item';
+      b.textContent = ip;
+      b.addEventListener('click', function () {
+        Array.prototype.forEach.call(box.children, function (c) { c.classList.remove('active'); });
+        b.classList.add('active');
+        scanPorts(ip);
+      });
+      box.appendChild(b);
+    });
+  }
+
+  function renderPorts(ip, ports) {
+    var box = $('#scanPorts');
+    $('#scanTitle').textContent = ip + ' 的开放端口';
+    box.innerHTML = '';
+    if (!ports.length) {
+      // 没扫到常用端口：直接填 IP，端口留空让用户手写
+      box.innerHTML = '<p class="empty">没扫到常用端口。可点下面按钮填入 IP，再手动补端口号：</p>';
+      var b0 = document.createElement('button');
+      b0.className = 'scan-item';
+      b0.textContent = '用 ' + ip;
+      b0.addEventListener('click', function () {
+        $('#newTarget').value = ip + ':';
+        hideScanPanel();
+        var inp = $('#newTarget');
+        try { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) {}
+        toast('请补上端口号，如 ' + ip + ':8080');
+      });
+      box.appendChild(b0);
+      return;
+    }
+    ports.forEach(function (item) {
+      var p = item.port, svc = item.service || '';
+      var b = document.createElement('button');
+      b.className = 'scan-item port';
+      b.innerHTML = '<b>:' + p + '</b>' + (svc ? '<i>' + esc(svc) + '</i>' : '');
+      b.addEventListener('click', function () {
+        $('#newTarget').value = ip + ':' + p;
+        hideScanPanel();
+        toast('已填入 ' + ip + ':' + p + (svc ? ' (' + svc + ')' : ''));
+      });
+      box.appendChild(b);
+    });
+  }
+
+  async function scanPorts(ip) {
+    $('#scanPorts').innerHTML = '<p class="empty">扫描端口…</p>';
+    var r = await exec(CTL + ' scan-port ' + ip, 30000);
+    var j = parseJson(r.out);
+    if (j && j.ok) renderPorts(ip, j.ports || []);
+    else { $('#scanPorts').innerHTML = '<p class="empty">端口扫描失败</p>'; }
+  }
+
+  $('#btnScan').addEventListener('click', async function () {
+    if (scanBusy) return;
+    scanBusy = true;
+    showScanPanel();
+    $('#scanTitle').textContent = '扫描局域网…（约 10 秒）';
+    $('#scanHosts').innerHTML = '<p class="empty">扫描中…</p>';
+    $('#scanPorts').innerHTML = '';
+    try {
+      var r = await exec(CTL + ' scan-lan', 60000);
+      var j = parseJson(r.out);
+      if (j && j.ok) {
+        $('#scanTitle').textContent = '局域网 ' + (j.subnet || '') + ' 在线设备（点选后扫描端口）';
+        renderHosts(j.hosts || []);
+      } else {
+        $('#scanHosts').innerHTML = '<p class="empty">' + esc((j && j.msg) || '扫描失败') + '</p>';
+      }
+    } finally {
+      scanBusy = false;
+    }
+  });
+
   $('#btnCreateTunnel').addEventListener('click', async function () {
     var name = $('#newName').value.trim();
-    var port = $('#newPort').value.trim() || '5244';
+    var target = $('#newTarget').value.trim() || '127.0.0.1:5244';
     var host = $('#newHost').value.trim();
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) return toast('隧道名只能包含字母、数字、-、_', true);
-    if (!/^[0-9]{1,5}$/.test(port)) return toast('端口不合法', true);
+    if (!/^[A-Za-z0-9.:_-]{1,64}$/.test(target)) return toast('目标地址不合法', true);
+    var tp = target.indexOf(':') >= 0 ? target.split(':').pop() : target;
+    if (!/^[0-9]{1,5}$/.test(tp)) return toast('端口不合法', true);
     if (host && !/^[A-Za-z0-9.-]{1,128}$/.test(host)) return toast('域名不合法', true);
     if (host && host.indexOf('.') === -1) return toast('请填完整域名，如 ' + host + '.example.com', true);
     toast('创建中，请稍候…');
-    var cmd = CTL + ' tunnel-create ' + name + ' ' + port + (host ? ' ' + host : '');
+    var cmd = CTL + ' tunnel-create ' + name + ' ' + target + (host ? ' ' + host : '');
     var r = await exec(cmd, 60000);
     var j = parseJson(r.out);
     if (j && j.ok) {

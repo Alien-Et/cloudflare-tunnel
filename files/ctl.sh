@@ -36,6 +36,15 @@ DNS_MODE=${DNS_MODE:-auto}
 json_ok() { printf '{"ok":true%s}\n' "$*"; }
 json_err() { printf '{"ok":false,"msg":"%s"}\n' "$1"; }
 
+# ---------- 工具：优先用 root 管理器自带的 busybox nc（比 toybox 快 2~3 倍，且支持 -z） ----------
+pick_nc() {
+  for b in /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /data/adb/ap/bin/busybox; do
+    [ -x "$b" ] || continue
+    if "$b" --list 2>/dev/null | grep -qx nc; then echo "$b nc"; return 0; fi
+  done
+  echo nc
+}
+
 # ---------- 互斥锁：防止 WebUI 连点导致多个 restart 并发打架 ----------
 LOCK="$RUN_DIR/.ctl.lock"
 acquire_lock() {
@@ -203,27 +212,220 @@ uuid_of() {
   grep -E '^tunnel:' "$yml" | head -1 | sed 's/^tunnel:[[:space:]]*//'
 }
 
-port_of() {
+# 解析目标：支持 "192.168.1.5:5000" / "5000" / "localhost:8080"
+# 输出 host port 到 stdout（两行）
+parse_target() {
+  t=$1
+  case "$t" in
+    *:*)
+      th=${t%:*}; tp=${t##*:}
+      ;;
+    *)
+      th=127.0.0.1; tp=$t
+      ;;
+  esac
+  [ -z "$th" ] && th=127.0.0.1
+  [ -z "$tp" ] && tp=5244
+  printf '%s\n%s\n' "$th" "$tp"
+}
+
+# 从 yml 读 host 与 port
+target_of() {
   yml="$TUNNEL_DIR/$1.yml"
   [ -f "$yml" ] || return 1
-  grep -E '^[[:space:]]*service:[[:space:]]*http://127\.0\.0\.1:' "$yml" 2>/dev/null | head -1 | sed 's|.*127\.0\.0\.1:||' | tr -d ' \r'
+  svc=$(grep -E '^[[:space:]]*service:[[:space:]]*http://' "$yml" 2>/dev/null | head -1 | sed 's|.*service:[[:space:]]*http://||' | tr -d ' \r')
+  [ -z "$svc" ] && return 1
+  printf '%s\n' "$svc"
+}
+
+port_of() {
+  target_of "$1" 2>/dev/null | sed 's/.*://'
+}
+
+host_of() {
+  target_of "$1" 2>/dev/null | sed 's/:.*//'
 }
 
 write_yml() {
-  name=$1; uuid=$2; port=$3
+  name=$1; uuid=$2; target=$3
   shift 3
+  tp=$(parse_target "$target" | sed -n '1p')
+  tport=$(parse_target "$target" | sed -n '2p')
   yml="$TUNNEL_DIR/$name.yml"
   {
     echo "tunnel: $uuid"
     echo "credentials-file: $TUNNEL_DIR/$name.json"
     echo "ingress:"
-    for h in "$@"; do
-      echo "  - hostname: $h"
-      echo "    service: http://127.0.0.1:$port"
-    done
-    echo "  - service: http_status:404"
+    if [ $# -eq 0 ]; then
+      # 没有域名：直接转发到目标（catch-all）
+      echo "  - service: http://$tp:$tport"
+    else
+      for h in "$@"; do
+        echo "  - hostname: $h"
+        echo "    service: http://$tp:$tport"
+      done
+      echo "  - service: http_status:404"
+    fi
   } > "$yml"
   chmod 600 "$yml"
+}
+
+# ---------- 局域网扫描 ----------
+# 探测本机所在的局域网网段，输出前三段（如 192.168.31），失败输出空。
+# 规则：
+#   1. 只要掩码 <= /24 的地址（VPN 常见 /32、/30 会被自然排除）
+#   2. 排除回环 127.x 和链路本地 169.254.x
+#   3. 虚拟网卡(tun/ppp/wg/vgate/rmnet/ccmni 等) 直接跳过；
+#      WiFi 类接口(wlan/ap/swlan/wifi/wlp) 优先于普通接口(eth0/br0)
+# 这样装了代理/VPN 的手机也不会误扫到 172.30.x 或 198.18.x。
+lan_prefix() {
+  ip -4 -o addr show 2>/dev/null | awk '
+    $3 == "inet" {
+      ifc = $2
+      split($4, a, "/")
+      ipa = a[1]; plen = a[2] + 0
+      if (plen > 24) next
+      n = split(ipa, o, ".")
+      if (n != 4) next
+      if (o[1] == "127") next
+      if (o[1] == "169" && o[2] == "254") next
+      # 虚拟网卡（VPN / 蜂窝）直接跳过，扫了也没意义
+      if (ifc ~ /^(tun|ppp|wg|vgate|rmnet|ccmni|dummy|sit|ip6tnl)/) next
+      score = 2
+      if (ifc ~ /^(wlan|ap|swlan|wifi|wlp)/) score = 3
+      if (score > best) { best = score; out = o[1]"."o[2]"."o[3] }
+    }
+    END { if (out != "") print out }
+  '
+}
+
+do_scan_lan() {
+  pfx=$(lan_prefix)
+  if [ -z "$pfx" ]; then json_err "未识别到局域网网段：请确认已连接 WiFi，或直接手填 IP:端口"; return 1; fi
+  tmp="$RUN_DIR/scan-$$.txt"
+  : > "$tmp"
+  i=1
+  while [ $i -le 254 ]; do
+    end=$((i + 31)); [ $end -gt 254 ] && end=254
+    j=$i
+    while [ $j -le $end ]; do
+      ( ping -c1 -W1 "$pfx.$j" >/dev/null 2>&1 && echo "$pfx.$j" >> "$tmp" ) &
+      j=$((j + 1))
+    done
+    wait
+    i=$((end + 1))
+  done
+  printf '{"ok":true,"subnet":"%s.0/24","hosts":[' "$pfx"
+  first=1
+  sort -t. -k4 -n "$tmp" 2>/dev/null | while IFS= read -r ip; do
+    [ -z "$ip" ] && continue
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '"%s"' "$ip"
+  done
+  printf ']}\n'
+  rm -f "$tmp"
+}
+
+# 常用端口表：端口|服务名
+port_table() {
+  cat <<PT
+21|FTP
+22|SSH
+23|Telnet
+53|DNS
+80|HTTP
+81|HTTP
+88|Kerberos
+110|POP3
+135|RPC
+139|NetBIOS
+143|IMAP
+389|LDAP
+443|HTTPS
+445|SMB
+465|SMTPS
+587|SMTP
+631|IPP打印
+873|Rsync
+993|IMAPS
+995|POP3S
+1080|SOCKS
+1433|SQLServer
+1521|Oracle
+1883|MQTT
+2049|NFS
+2181|ZooKeeper
+2375|Docker
+2376|Docker TLS
+3000|Grafana/Node
+3128|Squid
+3306|MySQL
+3389|RDP
+5000|HTTP/DSM
+5001|HTTPS/DSM
+5060|SIP
+5432|PostgreSQL
+5555|ADB
+5601|Kibana
+5672|RabbitMQ
+5900|VNC
+5985|WinRM
+6379|Redis
+6443|K8s API
+7000|HTTP
+7687|Neo4j
+8000|HTTP
+8006|Proxmox
+8080|HTTP
+8081|HTTP
+8086|InfluxDB
+8096|Jellyfin
+8123|HomeAssistant
+8443|HTTPS
+8888|HTTP
+8929|GitLab
+9000|HTTP/MinIO
+9090|Prometheus
+9091|Transmission
+9200|Elasticsearch
+9876|HTTP
+10000|Webmin
+11211|Memcached
+15672|RabbitMQ UI
+25565|Minecraft
+27017|MongoDB
+32400|Plex
+51820|WireGuard
+PT
+}
+
+do_scan_port() {
+  ip=$1
+  case "$ip" in *[!0-9.]*|"") json_err "IP 不合法"; return 1;; esac
+  tmp="$RUN_DIR/port-$$.txt"
+  : > "$tmp"
+  NCBIN=$(pick_nc)
+  # 只扫常用端口（约 60 个），并发 60，单次 1 秒超时。
+  # 端口列表先落文件再用 while 读：后台任务挂在主 shell 下，wait 才能等全。
+  plist="$RUN_DIR/plist-$$.txt"
+  port_table | cut -d'|' -f1 > "$plist"
+  while IFS= read -r p; do
+    ( $NCBIN -z -w1 "$ip" "$p" >/dev/null 2>&1 && echo "$p" >> "$tmp" ) &
+  done < "$plist"
+  wait
+  rm -f "$plist"
+  printf '{"ok":true,"ip":"%s","ports":[' "$ip"
+  first=1
+  for p in $(sort -n "$tmp" 2>/dev/null); do
+    [ -z "$p" ] && continue
+    svc=$(port_table | awk -F'|' -v p="$p" '$1==p{print $2; exit}')
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '{"port":%s,"service":"%s"}' "$p" "${svc:-未知}"
+  done
+  printf ']}\n'
+  rm -f "$tmp"
 }
 
 kill_group() {
@@ -451,12 +653,14 @@ do_tunnel_status() {
   for f in "$TUNNEL_DIR"/*.yml; do
     [ -f "$f" ] || continue
     name=$(basename "$f" .yml)
-    uuid=$(uuid_of "$name"); hosts=$(hosts_of "$name"); port=$(port_of "$name")
+    uuid=$(uuid_of "$name"); hosts=$(hosts_of "$name"); target=$(target_of "$name" 2>/dev/null)
+    port=$(printf '%s' "$target" | sed 's/.*://')
+    [ -z "$target" ] && target="127.0.0.1:$port"
     p=$(pid_of "$name" 2>/dev/null) || p=""
     if [ -n "$p" ]; then r=true; else r=false; fi
     [ $first -eq 0 ] && printf ','; first=0
-    printf '{"name":"%s","uuid":"%s","running":%s,"pid":"%s","hosts":"%s","port":"%s"}' \
-      "$name" "$uuid" "$r" "$p" "$hosts" "$port"
+    printf '{"name":"%s","uuid":"%s","running":%s,"pid":"%s","hosts":"%s","port":"%s","target":"%s"}' \
+      "$name" "$uuid" "$r" "$p" "$hosts" "$port" "$target"
   done
   printf ']\n'
 }
@@ -468,9 +672,18 @@ do_tunnel_list() {
 }
 
 do_tunnel_create() {
-  name=$1; port=${2:-5244}; host=${3:-}
+  name=$1; target=${2:-127.0.0.1:5244}; host=${3:-}
   [ -z "$name" ] && { json_err "缺少隧道名"; return 1; }
   case "$name" in *[!A-Za-z0-9_-]*) json_err "隧道名不合法"; return 1;; esac
+  # 目标校验：IP:端口 / 主机名:端口 / 纯端口
+  case "$target" in
+    *[!A-Za-z0-9.:_-]*) json_err "目标地址不合法"; return 1;;
+  esac
+  tport=$(parse_target "$target" | sed -n '2p')
+  case "$tport" in
+    ""|*[!0-9]*) json_err "端口不合法"; return 1;;
+  esac
+  [ "$tport" -lt 1 ] || [ "$tport" -gt 65535 ] && { json_err "端口超出范围"; return 1; }
   [ -f "$TUNNEL_DIR/$name.yml" ] && { json_err "隧道已存在: $name"; return 1; }
   [ -s "$CERT" ] || { json_err "缺少 cert.pem，请先完成账号授权"; return 1; }
   gen_resolv
@@ -479,12 +692,12 @@ do_tunnel_create() {
   uuid=$(echo "$out" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1)
   [ -z "$uuid" ] && { json_err "创建失败，查看 .run/create.log"; return 1; }
   if [ -n "$host" ]; then
-    write_yml "$name" "$uuid" "$port" "$host"
+    write_yml "$name" "$uuid" "$target" "$host"
     "$BIN" tunnel --origincert "$CERT" route dns "$name" "$host" > "$RUN_DIR/route.log" 2>&1
   else
-    write_yml "$name" "$uuid" "$port"
+    write_yml "$name" "$uuid" "$target"
   fi
-  json_ok ",\"uuid\":\"$uuid\",\"name\":\"$name\""
+  json_ok ",\"uuid\":\"$uuid\",\"name\":\"$name\",\"target\":\"$target\""
 }
 
 do_tunnel_delete() {
@@ -505,10 +718,11 @@ do_route_add() {
   case "$host" in *[!A-Za-z0-9.-]*) json_err "域名不合法"; return 1;; esac
   yml="$TUNNEL_DIR/$name.yml"
   [ -f "$yml" ] || { json_err "隧道不存在: $name"; return 1; }
-  uuid=$(uuid_of "$name"); port=$(port_of "$name"); [ -z "$port" ] && port=5244
+  uuid=$(uuid_of "$name"); target=$(target_of "$name" 2>/dev/null)
+  [ -z "$target" ] && target="127.0.0.1:$(port_of "$name")"
   old=$(hosts_of "$name")
   for h in $old; do [ "$h" = "$host" ] && { json_err "域名已存在"; return 1; }; done
-  write_yml "$name" "$uuid" "$port" $old "$host"
+  write_yml "$name" "$uuid" "$target" $old "$host"
   if [ -s "$CERT" ]; then
     gen_resolv
     "$BIN" tunnel --origincert "$CERT" route dns "$name" "$host" > "$RUN_DIR/route.log" 2>&1
@@ -555,13 +769,14 @@ do_route_del() {
   name=$1; host=$2
   yml="$TUNNEL_DIR/$name.yml"
   [ -f "$yml" ] || { json_err "隧道不存在: $name"; return 1; }
-  uuid=$(uuid_of "$name"); port=$(port_of "$name"); [ -z "$port" ] && port=5244
+  uuid=$(uuid_of "$name"); target=$(target_of "$name" 2>/dev/null)
+  [ -z "$target" ] && target="127.0.0.1:$(port_of "$name")"
   new=""
   for h in $(hosts_of "$name"); do
     [ "$h" = "$host" ] && continue
     new="$new $h"
   done
-  write_yml "$name" "$uuid" "$port" $new
+  write_yml "$name" "$uuid" "$target" $new
   was_running=false
   pid_of "$name" >/dev/null 2>&1 && was_running=true
   if [ "$was_running" = true ]; then
@@ -655,6 +870,8 @@ case "$1" in
   get-file) shift; do_get_file "$@" ;;
   tunnel-list) do_tunnel_list ;;
   tunnel-create) shift; do_tunnel_create "$@" ;;
+  scan-lan) do_scan_lan ;;
+  scan-port) shift; do_scan_port "$@" ;;
   tunnel-delete) shift; do_tunnel_delete "$@" ;;
   tunnel-status) do_tunnel_status ;;
   tunnel-start) shift; start_one "$@" ;;
