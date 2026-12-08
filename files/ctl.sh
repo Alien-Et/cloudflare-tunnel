@@ -815,15 +815,17 @@ do_tunnel_create() {
 do_tunnel_delete() {
   name=$1
   [ -z "$name" ] && { json_err "缺少隧道名"; return 1; }
+  # 删除前先记下域名和 UUID：删成功后要用它们清 DNS 记录
+  del_hosts=$(hosts_of "$name")
+  del_uuid=$(uuid_of "$name")
   stop_one "$name" >/dev/null
   if [ -s "$CERT" ]; then
     gen_resolv
     # CF 侧连接释放有延迟，刚杀掉本地进程时 delete 常返回 1022（还有活动连接）。
-    # 重试 3 次；失败就保留本地文件并如实报错，绝不假装删成功——
-    # 否则 CF 上留着同名隧道，下次创建会撞 "tunnel with name already exists"。
+    # 光等待不够——先用 cleanup 主动清掉残留连接，再重试删除。
     ok=0
     i=1
-    while [ $i -le 3 ]; do
+    while [ $i -le 5 ]; do
       if "$BIN" tunnel --origincert "$CERT" delete "$name" > "$RUN_DIR/delete.log" 2>&1; then
         ok=1
         break
@@ -835,14 +837,20 @@ do_tunnel_delete() {
       fi
       # 只有「还有活动连接」值得重试，其他错误直接失败
       grep -q '1022' "$RUN_DIR/delete.log" || break
+      "$BIN" tunnel --origincert "$CERT" cleanup "$name" >/dev/null 2>&1
       i=$((i + 1))
-      [ $i -le 3 ] && sleep 10
+      [ $i -le 5 ] && sleep 5
     done
     if [ $ok -ne 1 ]; then
       msg=$(tr -d '\r' < "$RUN_DIR/delete.log" | tail -1 | sed 's/"/\\"/g')
       json_err "Cloudflare 删除失败：${msg:-未知错误}"
       return 1
     fi
+  fi
+  # 隧道删掉了，但 CF 不会连带删 DNS：把仍指向它的记录清掉，
+  # 否则域名会一直指向一条不存在的隧道（访问报 1033）。
+  if [ -n "$del_uuid" ]; then
+    for h in $del_hosts; do cf_dns_delete_if "$h" "$del_uuid"; done
   fi
   rm -f "$TUNNEL_DIR/$name.yml" "$TUNNEL_DIR/$name.json" "$TUNNEL_DIR/$name.hosthdr" "$RUN_DIR/run-$name.sh" "$RUN_DIR/$name.pid" "$RUN_DIR/$name.cf.pid"
   json_ok ""
@@ -928,6 +936,23 @@ cf_dns_upsert() {
       --data "$body" "$api" 2>/dev/null)
   fi
   echo "$out" | grep -q '"success":true'
+}
+
+# 删除指向指定隧道 UUID 的 DNS 记录；content 不匹配就跳过，避免误删别的隧道
+cf_dns_delete_if() {
+  host=$1; uuid=$2
+  [ -z "$host" ] || [ -z "$uuid" ] && return 1
+  cf_cred || return 1
+  resp=$(curl -skS -m 12 -H "Authorization: Bearer $CF_TOKEN" \
+    "https://api.cloudflare.com/client/v4/zones/$CF_ZONE/dns_records?name=$host&per_page=100" 2>/dev/null)
+  echo "$resp" | tr '{' '\n' | while IFS= read -r obj; do
+    echo "$obj" | grep -q "\"content\":\"${uuid}.cfargotunnel.com\"" || continue
+    rid=$(echo "$obj" | grep -o '"id":"[0-9a-f]\{32\}"' | head -1 | cut -d'"' -f4)
+    [ -z "$rid" ] && continue
+    curl -skS -m 12 -X DELETE -H "Authorization: Bearer $CF_TOKEN" \
+      "https://api.cloudflare.com/client/v4/zones/$CF_ZONE/dns_records/$rid" >/dev/null 2>&1
+  done
+  return 0
 }
 
 do_route_del() {
