@@ -242,6 +242,7 @@ body[data-theme="light"] .acc-tgl{background:rgba(0,0,0,.03)}
 .drow .cp{flex:0 0 auto;color:var(--accent2);font-size:12px;padding:2px 4px;cursor:pointer;line-height:1}
 .tunnel-head button{padding:7px 13px;font-size:12px;border-radius:11px;flex:0 0 auto;min-width:62px;min-height:32px;text-align:center}
 .tunnel-head button.armed{background:rgba(248,81,73,.16);border-color:rgba(248,81,73,.5);color:var(--err)}
+button.armed{background:rgba(248,81,73,.16);border-color:rgba(248,81,73,.5);color:var(--err)}
 
 /* 域名 chips */
 .chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:11px}

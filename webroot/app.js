@@ -142,6 +142,8 @@
     var cs = $('#certState');
     if (s.hasCert) { cs.textContent = '已授权'; cs.className = 'badge ok'; }
     else { cs.textContent = '未授权'; cs.className = 'badge'; }
+    var rl = $('#btnRelogin');
+    if (rl) rl.hidden = !s.hasCert;
     setModeUI(s.mode, false);
   }
 
@@ -358,7 +360,7 @@
     panel.appendChild(kv('UUID', uuid || '无 UUID', !!uuid));
     panel.appendChild(kv('目标', t.target || '-', true));
     panel.appendChild(kv('配置', 'tunnels/' + t.name + '.yml', true));
-    if (t.pid) panel.appendChild(kv('PID', String(t.pid), false));
+    panel.appendChild(kv('PID', t.pid ? String(t.pid) : '-', false));
     el.appendChild(panel);
 
     return el;
@@ -766,10 +768,8 @@
     $('#btnLoginCancel').hidden = true;
   }
 
-  $('#btnLogin').addEventListener('click', async function () {
-    var r = await exec(CTL + ' login-start');
-    var j = parseJson(r.out);
-    if (!j || !j.ok) return toast((j && j.msg) || '启动授权失败', true);
+  // 拿到链接前的轮询：首次授权 / 重新授权共用
+  function watchLoginUrl() {
     toast('正在获取授权链接…');
     $('#loginBox').hidden = true;
     $('#btnLoginCancel').hidden = false;
@@ -793,6 +793,42 @@
         toast('获取链接超时，请查看日志', true);
       }
     }, 1000);
+  }
+
+  $('#btnLogin').addEventListener('click', async function () {
+    // 已经授权过就不再起 login 进程：cloudflared 会因为 cert.pem 已存在
+    // 直接退出（"which login would overwrite"），页面只会白等到超时。
+    var st = await exec(CTL + ' login-status');
+    var sj = parseJson(st.out);
+    if (sj && sj.done) {
+      return toast('已授权，无需重新登录；要换账号请点「重新授权」');
+    }
+    var r = await exec(CTL + ' login-start');
+    var j = parseJson(r.out);
+    if (!j || !j.ok) return toast((j && j.msg) || '启动授权失败', true);
+    watchLoginUrl();
+  });
+
+  var reloginArmed = false, reloginTimer = null;
+  function resetRelogin() {
+    reloginArmed = false;
+    var b = $('#btnRelogin');
+    if (b) { b.textContent = '重新授权'; b.classList.remove('armed'); }
+    if (reloginTimer) { clearTimeout(reloginTimer); reloginTimer = null; }
+  }
+  $('#btnRelogin').addEventListener('click', async function () {
+    if (!reloginArmed) {
+      reloginArmed = true;
+      this.textContent = '确认清证书?';
+      this.classList.add('armed');
+      reloginTimer = setTimeout(resetRelogin, 3000);
+      return;
+    }
+    resetRelogin();
+    var r = await exec(CTL + ' login-relogin');
+    var j = parseJson(r.out);
+    if (!j || !j.ok) return toast((j && j.msg) || '启动授权失败', true);
+    watchLoginUrl();
   });
 
   $('#btnLoginStatus').addEventListener('click', async function () {

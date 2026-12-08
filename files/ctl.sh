@@ -942,6 +942,11 @@ LOGINEOF
   sleep 1
   json_ok ""
 }
+# 换账号重新授权：清掉已有证书再走一遍登录
+do_login_relogin() {
+  rm -f "$CERT" "$RUN_DIR/home/.cloudflared/cert.pem"
+  do_login_start
+}
 do_login_url() {
   url=$(grep -o 'https://[^ ]*' "$RUN_DIR/login.log" 2>/dev/null | head -1)
   json_ok ",\"url\":\"${url:-}\""
@@ -993,6 +998,7 @@ case "$1" in
   route-del) shift; do_route_del "$@" ;;
   dns-delete) shift; cf_dns_delete "$1" && json_ok ',"dnsDeleted":true' ;;
   login-start) do_login_start ;;
+  login-relogin) do_login_relogin ;;
   login-url) do_login_url ;;
   login-status) do_login_status ;;
   login-cancel) do_login_cancel ;;

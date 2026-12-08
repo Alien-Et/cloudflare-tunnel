@@ -9,7 +9,7 @@
 - **三种模式**：Token / 账号证书 / 本地配置，WebUI 一键切换
 - **协议固定 HTTP/2**：QUIC 在部分网络下会被 NAT 掐断导致 1033；DNS 可选自动 / 阿里 / 腾讯 / Google / Cloudflare / 自定义，带测速和自动回退
 - **多隧道**：每个隧道独立 yml + 凭据 + 守护进程，WebUI 增删启停、域名增删，可同时运行
-- **浏览器授权**：WebUI 里调起系统浏览器完成 Cloudflare 登录，cert.pem 自动落盘
+- **浏览器授权**：WebUI 里调起系统浏览器完成 Cloudflare 登录，cert.pem 自动落盘；已授权后再点会提示无需重复登录，换账号用「重新授权」（二次确认后清掉旧证书再走登录）
 - **独立 DNS**：二进制内置 resolv.conf 路径 `/data/adb/cloudflared/resolv.conf`，不跟系统 DNS 走，自动探测回退
 - **无 bind mount**：Android 交叉编译版直接读系统 CA 证书，不改挂载表，不掉 root
 - **防系统冻结**：启动时自动移出应用 cgroup，WebUI 启动后切后台不会被系统冻结（修复 502/1033）

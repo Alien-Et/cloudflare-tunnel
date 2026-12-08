@@ -9,7 +9,7 @@ Run Cloudflare Tunnel on your phone: auto-start on boot, always-on daemon, full 
 - **Three modes**: Token / Account certificate / Local config, switchable in the WebUI
 - **HTTP/2 pinned**: QUIC gets killed by NAT on some networks, causing 1033. DNS options: auto / Ali / Tencent / Google / Cloudflare / custom, with latency probing and automatic fallback
 - **Multi-tunnel**: each tunnel has its own yml + credentials + daemon; create, delete, start, stop and manage hostnames from the WebUI, all tunnels can run simultaneously
-- **Browser login**: launches the system browser from the WebUI to complete Cloudflare login; cert.pem is saved automatically
+- **Browser login**: launches the system browser from the WebUI to complete Cloudflare login; cert.pem is saved automatically. Clicking it again when already authorised just shows a notice; use "Re-authorise" to switch accounts (it clears the old certificate after a second confirmation and starts the login flow again)
 - **Dedicated DNS**: the binary has the resolv.conf path `/data/adb/cloudflared/resolv.conf` compiled in; it never touches the system DNS, with automatic probing and fallback
 - **No bind mounts**: the Android cross-compiled binary reads system CA certificates directly; no mount table changes, no root loss
 - **Freezer-proof**: the launcher moves itself out of the app cgroup, so tunnels started from the WebUI keep running after the manager app is backgrounded (fixes 502/1033)
