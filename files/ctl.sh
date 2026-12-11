@@ -47,17 +47,39 @@ pick_nc() {
 
 # ---------- 互斥锁：防止 WebUI 连点导致多个 restart 并发打架 ----------
 LOCK="$RUN_DIR/.ctl.lock"
+
+# 取某 pid 的启动时刻（/proc/<pid>/stat 第 22 字段）。取不到输出空。
+# 用途：PID 会被系统复用，只靠 kill -0 判断会把「别人家的进程」当成锁持有者，
+# 导致锁永远不释放、start/stop 一直返回「操作进行中」。
+pid_start() {
+  [ -r "/proc/$1/stat" ] || return 0
+  sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'
+}
+
 acquire_lock() {
   i=0
   while [ $i -lt 60 ]; do
     if mkdir "$LOCK" 2>/dev/null; then
       echo $$ > "$LOCK/pid"
+      pid_start $$ > "$LOCK/start" 2>/dev/null
       trap 'release_lock' EXIT INT TERM
       return 0
     fi
-    # 锁持有者已死则清理
-    LP=$(cat "$LOCK/pid" 2>/dev/null)
-    if [ -n "$LP" ] && ! kill -0 "$LP" 2>/dev/null; then
+    # 判断锁是否已失效：持有者死了 / PID 被复用 / 旧锁超过 10 分钟
+    LP=$(sed -n '1p' "$LOCK/pid" 2>/dev/null)
+    LS=$(sed -n '1p' "$LOCK/start" 2>/dev/null)
+    stale=0
+    if [ -z "$LP" ] || ! kill -0 "$LP" 2>/dev/null; then
+      stale=1
+    elif [ -n "$LS" ]; then
+      # 有启动时刻就比对：PID 被复用后 starttime 必然不同
+      [ "$LS" = "$(pid_start "$LP")" ] || stale=1
+    else
+      # 旧版本留下的锁没有 start 文件，超过 10 分钟按残留处理
+      lt=$(stat -c %Y "$LOCK" 2>/dev/null)
+      [ -n "$lt" ] && [ $(( $(date +%s) - lt )) -gt 600 ] && stale=1
+    fi
+    if [ "$stale" = 1 ]; then
       rm -rf "$LOCK" 2>/dev/null
       continue
     fi
@@ -601,17 +623,23 @@ do_start() {
 
 do_stop() {
   # 0) 先给每个隧道写停止标志，让守护脚本自己退出（否则它会立刻把刚杀掉的进程拉起来）
+  #    *.pid 会同时匹配 <名>.pid 和 <名>.cf.pid，后者要跳过，
+  #    否则会写出守护脚本不认识的 stop-<名>.cf 标记并一直残留
   for f in "$RUN_DIR"/*.pid; do
     [ -f "$f" ] || continue
+    case "$f" in *.cf.pid) continue;; esac
     nm=$(basename "$f" .pid)
     : > "$RUN_DIR/stop-$nm"
   done
+  # 顺手清掉旧版本遗留的 stop-<名>.cf 标记
+  rm -f "$RUN_DIR"/stop-*.cf 2>/dev/null
   sleep 1
   # 1) 再杀掉所有本模块的 cloudflared（setsid 独立进程组，只杀守护脚本会留孤儿）
   pkill -KILL -f "$BIN tunnel" 2>/dev/null
-  # 2) 再杀守护脚本
+  # 2) 再杀守护脚本（跳过 .cf.pid，那是 cloudflared 的 pid，不是守护脚本）
   for f in "$RUN_DIR"/*.pid; do
     [ -f "$f" ] || continue
+    case "$f" in *.cf.pid) continue;; esac
     p=$(cat "$f" 2>/dev/null)
     [ -z "$p" ] && continue
     kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null
