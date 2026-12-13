@@ -47,6 +47,7 @@ WebUI 点「浏览器授权」，或电脑上 `cloudflared tunnel login` 后把 
 ## 网络设置
 
 - **DNS**：默认自动（8 个候选并行测速，挑最快的两个，掉线重启时自动重新探测回退）。国内建议阿里/腾讯；Google/Cloudflare 在国内多数网络不可用，测速会标红。
+- **代理 / VPN**：开 Clash 类客户端（fake-ip 网段 `198.18.0.1/16`）时，`argotunnel.com` 会被解析成假地址并接管 TLS，隧道连不上边缘、所有域名 1033。把 `argotunnel.com` 设为直连、并在 `fake-ip-filter` 里加入即可；排查步骤见 `docs/05.故障排查.md`。
 - **不做 DoH/DoT 转发**：cloudflared 2026.12 已移除 `proxy-dns`，模块不引入额外转发器；DNS 通过 Go 标准库补丁直接读模块自己的 resolv.conf，不碰系统 `/etc`。
 
 设置保存在 `cloudflared.env`，改完点「重启」生效。

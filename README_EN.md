@@ -47,6 +47,7 @@ Import the credentials json and config.yml and run.
 ## Network
 
 - **DNS**: auto by default (8 candidates probed in parallel, the two fastest are picked, re-probed and re-selected on restart). Ali / Tencent are recommended in mainland China; Google / Cloudflare are usually unreachable there and will show red in the latency test.
+- **Proxy / VPN**: with a Clash-style client in fake-ip mode (`198.18.0.1/16`), `argotunnel.com` resolves to a fake address and the TLS connection is taken over, so tunnels never reach the edge and every hostname returns 1033. Set `argotunnel.com` to DIRECT and add it to `fake-ip-filter`; see `docs/05.故障排查.md`.
 - **No DoH/DoT forwarding**: cloudflared 2026.12 removed `proxy-dns`; the module does not ship an extra forwarder. DNS is read from the module's own resolv.conf via a Go stdlib patch — the system `/etc` is never touched.
 
 Settings live in `cloudflared.env`; click "Restart" to apply.
