@@ -209,11 +209,19 @@ rotate_log() {
   fi
 }
 
+# 读某 pid 的命令行（空格分隔）。PID 会被系统复用，kill -0 成功不代表
+# 它还是我们的进程，必须再比对命令行。
+pid_cmdline() {
+  [ -r "/proc/$1/cmdline" ] || return 1
+  tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null
+}
+
 pid_of() {
   f="$RUN_DIR/$1.pid"
   if [ -f "$f" ]; then
     p=$(cat "$f" 2>/dev/null)
-    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null \
+       && pid_cmdline "$p" | grep -q "run-$1.sh"; then
       echo "$p"
       return 0
     fi
@@ -564,6 +572,11 @@ start_one() {
   [ -f "$yml" ] || { json_err "隧道不存在: $name"; return 1; }
   rm -f "$RUN_DIR/stop-$name"
   pid_of "$name" >/dev/null && { json_ok ",\"pid\":$(pid_of $name)"; return 0; }
+  # 守护脚本不在，但可能残留孤儿 cloudflared（守护被杀/开机前的旧进程），先清掉
+  for q in $(pgrep -f "cloudflared.*tunnels/$name.yml" 2>/dev/null); do
+    kill -KILL "$q" 2>/dev/null
+  done
+  rm -f "$RUN_DIR/$name.cf.pid"
   make_runner "$yml" "$name"
   setsid "$RUN_DIR/run-$name.sh" > /dev/null 2>&1 < /dev/null &
   sleep 1
@@ -579,7 +592,8 @@ stop_one() {
   # cloudflared 用 setsid 启动，是独立进程组，按记录的 pid 杀
   cf=""
   [ -f "$RUN_DIR/$name.cf.pid" ] && cf=$(cat "$RUN_DIR/$name.cf.pid" 2>/dev/null)
-  if [ -n "$cf" ] && kill -0 "$cf" 2>/dev/null; then
+  if [ -n "$cf" ] && kill -0 "$cf" 2>/dev/null \
+     && pid_cmdline "$cf" | grep -q "tunnels/$name.yml"; then
     kill -KILL -"$cf" 2>/dev/null || kill -KILL "$cf" 2>/dev/null
   fi
   # 兜底：按隧道配置文件精确匹配残留进程
