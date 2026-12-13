@@ -38,7 +38,7 @@ Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflar
 
 ### Account certificate
 
-Click "Browser login" in the WebUI, or run `cloudflared tunnel login` on a PC and paste the resulting cert.pem. Then create a tunnel in the WebUI (name, port, optional hostname); the config is generated and the CNAME is created automatically. Multiple tunnels can run at the same time, each with its own start/stop and hostname management.
+Click "Browser login" in the WebUI, or run `cloudflared tunnel login` on a PC and paste the resulting cert.pem. Then create a tunnel in the WebUI (name, port, hostname optional); the config is generated and the CNAME is created automatically. Multiple tunnels can run at the same time, each with its own start/stop and hostname management.
 
 ### Local config
 
@@ -58,7 +58,7 @@ The tunnel target defaults to `127.0.0.1:5244` but can point at another device o
 - Type `192.168.1.10:8080` into the target field, or just a port (meaning `127.0.0.1:port`)
 - Click "Scan": it auto-detects the current Wi-Fi subnet (`192.168.1.x`, `10.0.0.x`, whatever your router uses, and never gets fooled by VPN subnets), then lists online hosts, pick one and scan common ports (about 60, labelled with service names); tap a port to fill it in
 - If the port you need is not listed, type it after `IP:`
-- With no hostname the ingress uses a catch-all rule straight to that target
+- **Hostname optional at creation**: you can create a tunnel without a hostname, in which case the ingress uses a catch-all rule straight to the target, and you can add hostnames later. Note that without a hostname there is no external entry point at all — the card shows a "no bound hostname" hint
 - **Origin Host**: if the target device routes by hostname (routers, NAS boxes), forwarding the original Host back can loop and produce error 1000; fill the device IP (e.g. `192.168.31.1`) into Origin Host and cloudflared will use it when talking to the origin. Leave it empty in the normal case
 - Scanning prefers the busybox `nc -z` shipped with KernelSU / Magisk / APatch and falls back to system toybox
 

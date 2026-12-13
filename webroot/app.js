@@ -300,6 +300,12 @@
         chips.appendChild(c);
       });
     }
+    if (!hs) {
+      var nw = document.createElement('span');
+      nw.className = 'chip warn';
+      nw.textContent = '未绑定域名，外部无法访问';
+      chips.appendChild(nw);
+    }
     var add = document.createElement('button');
     add.className = 'chip add';
     add.textContent = '+ 域名';

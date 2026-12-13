@@ -263,7 +263,8 @@ parse_target() {
 target_of() {
   yml="$TUNNEL_DIR/$1.yml"
   [ -f "$yml" ] || return 1
-  svc=$(grep -E '^[[:space:]]*service:[[:space:]]*http://' "$yml" 2>/dev/null | head -1 | sed 's|.*service:[[:space:]]*http://||' | tr -d ' \r')
+  # 带 hostname 时 service 是缩进行，catch-all 时是 "- service:"，两种都要匹配
+  svc=$(grep -E '^[[:space:]]*(-[[:space:]]*)?service:[[:space:]]*http://' "$yml" 2>/dev/null | head -1 | sed 's|.*service:[[:space:]]*http://||' | tr -d ' \r')
   [ -z "$svc" ] && return 1
   printf '%s\n' "$svc"
 }
@@ -815,7 +816,7 @@ do_tunnel_list() {
 
 do_tunnel_create() {
   name=$1; target=${2:-127.0.0.1:5244}; host=${3:-}; hosthdr=${4:-}
-  [ "$host" = "-" ] && host=""   # 占位符：只想传 Host 头、不建域名时用
+  [ "$host" = "-" ] && host=""   # 占位符：只想传 Host 头、暂不建域名时用
   [ -z "$name" ] && { json_err "缺少隧道名"; return 1; }
   case "$name" in *[!A-Za-z0-9_-]*) json_err "隧道名不合法"; return 1;; esac
   # 目标校验：IP:端口 / 主机名:端口 / 纯端口

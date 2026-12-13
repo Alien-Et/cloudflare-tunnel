@@ -38,7 +38,7 @@ Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflar
 
 ### 账号证书
 
-WebUI 点「浏览器授权」，或电脑上 `cloudflared tunnel login` 后把 cert.pem 粘贴进来。授权后在 WebUI 里新建隧道（填名字、端口、可选域名），自动生成配置并建 CNAME；一个账号可建多个隧道同时运行，每个隧道卡片可单独启停、加/删域名。
+WebUI 点「浏览器授权」，或电脑上 `cloudflared tunnel login` 后把 cert.pem 粘贴进来。授权后在 WebUI 里新建隧道（填名字、端口，域名可选），自动生成配置并建 CNAME；一个账号可建多个隧道同时运行，每个隧道卡片可单独启停、加/删域名。
 
 ### 本地配置
 
@@ -58,7 +58,7 @@ WebUI 点「浏览器授权」，或电脑上 `cloudflared tunnel login` 后把 
 - 目标地址框直接填 `192.168.1.10:8080`，也可以只填端口（等于 `127.0.0.1:端口`）
 - 点「扫描」自动识别当前 WiFi 网段（`192.168.1.x`、`10.0.0.x` 等都行，不会被代理/VPN 网段带偏），列出在线设备；选中一台再扫常用端口（约 60 个，自动标注服务名），点端口即填入
 - 没扫到想要的端口就在 `IP:` 后面手写
-- 不填域名时 ingress 用 catch-all 直接转发到该目标
+- **域名可选**：新建时可以先不填域名，此时 ingress 用 catch-all 直接转发到目标，之后随时点「+ 域名」补上。注意没有域名就没有任何外部入口，光建隧道访问不到，卡片上会提示「未绑定域名」
 - **源站 Host**：目标设备按域名分流（路由器、NAS 等）时，转发回去可能形成回环并报 1000，这时在「源站 Host」里填设备的 IP（如 `192.168.31.1`），cloudflared 会用这个 Host 访问源站；一般情况留空即可
 - 扫描优先调用 KernelSU / Magisk / APatch 自带的 busybox `nc -z`，没有则回落系统 toybox
 
