@@ -106,20 +106,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.4'
-
       - name: Clone cloudflared source
         run: |
           V="${{ needs.prepare.outputs.cfversion }}"
           git clone --depth 1 --branch "$V" https://github.com/cloudflare/cloudflared.git "$RUNNER_TEMP/cloudflared"
 
+      # Go 版本必须跟着 cloudflared 的 go.mod 走：写死版本时，上游一旦把 go 指令升到
+      # 更高的小版本，go build 会在 GOTOOLCHAIN=auto 下自动下载新工具链，绕开打在
+      # 旧 GOROOT 上的 resolv.conf 补丁，产物里 DNS 路径变回 /etc/resolv.conf。
+      - name: Setup Go (version from cloudflared go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ runner.temp }}/cloudflared/go.mod
+          cache: false
+
       - name: Patch Go stdlib for custom resolv.conf path
         run: |
           GOROOT=$(go env GOROOT)
           echo "GOROOT=$GOROOT"
+          go version
           patch -p0 -d "$GOROOT/src/net" < "$GITHUB_WORKSPACE/patches/go-resolv-path.patch"
           grep -n 'data/adb/cloudflared/resolv.conf' "$GOROOT/src/net/dnsclient_unix.go"
 
@@ -129,11 +134,18 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
           GOPROXY: https://goproxy.cn,direct
+          # 禁止自动切换工具链：版本对不上要当场失败，不能悄悄换掉打过补丁的 GOROOT
+          GOTOOLCHAIN: local
         run: |
           cd "$RUNNER_TEMP/cloudflared"
           go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/cloudflared-android" ./cmd/cloudflared
           file "$RUNNER_TEMP/cloudflared-android"
           ls -lh "$RUNNER_TEMP/cloudflared-android"
+          # 产物必须带 resolv.conf 补丁，否则 DNS 会回落到 127.0.0.1 / [::1]，隧道全部连不上
+          if ! grep -q -a -F '/data/adb/cloudflared/resolv.conf' "$RUNNER_TEMP/cloudflared-android"; then
+            echo "::error::built binary is missing the patched resolv.conf path"
+            exit 1
+          fi
 
       - name: Package module
         run: |
